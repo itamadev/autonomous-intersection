@@ -1,0 +1,14 @@
+# Core
+# carla==0.9.15        # Uncomment on Ubuntu/Windows — not available on macOS
+
+# Testing
+pytest==8.2.0
+pytest-cov==5.0.0
+
+# Data & analytics
+numpy==1.26.4
+pandas==2.2.2
+matplotlib==3.9.0      # for KPI plots
+
+# Config
+PyYAML==6.0.1
