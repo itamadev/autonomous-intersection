@@ -1,0 +1,93 @@
+from __future__ import annotations
+import threading
+from typing import Dict, List, Optional, Set
+from .tile_grid import TileTimePair
+
+
+class ReservationTable:
+    """
+    Ground truth for conflict detection at a single intersection.
+
+    Maps (tile_id, timestep) → vehicle_id.
+    Thread-safe: all mutations are protected by a reentrant lock,
+    allowing a single thread to acquire the lock multiple times
+    (e.g. during grant + cleanup in one call).
+    """
+
+    def __init__(self) -> None:
+        self._table: Dict[TileTimePair, str] = {}
+        self._vehicle_slots: Dict[str, Set[TileTimePair]] = {}
+        self._lock = threading.RLock()
+
+    # ------------------------------------------------------------------
+    # Queries
+    # ------------------------------------------------------------------
+
+    def is_slot_free(self, pair: TileTimePair) -> bool:
+        with self._lock:
+            return pair not in self._table
+
+    def find_conflict(self, trajectory: List[TileTimePair]) -> Optional[TileTimePair]:
+        """Return the first conflicting TileTimePair, or None if all slots are free."""
+        with self._lock:
+            for pair in trajectory:
+                if pair in self._table:
+                    return pair
+        return None
+
+    def owner(self, pair: TileTimePair) -> Optional[str]:
+        with self._lock:
+            return self._table.get(pair)
+
+    # ------------------------------------------------------------------
+    # Mutations
+    # ------------------------------------------------------------------
+
+    def reserve(self, vehicle_id: str, trajectory: List[TileTimePair]) -> None:
+        """
+        Atomically reserve all slots for vehicle_id.
+        Raises RuntimeError if any slot is already taken (caller must
+        check find_conflict first within the same lock context).
+        """
+        with self._lock:
+            conflict = self.find_conflict(trajectory)
+            if conflict:
+                raise RuntimeError(
+                    f"Slot {conflict} already reserved by "
+                    f"'{self._table[conflict]}' — cannot reserve for '{vehicle_id}'."
+                )
+            for pair in trajectory:
+                self._table[pair] = vehicle_id
+            self._vehicle_slots.setdefault(vehicle_id, set()).update(trajectory)
+
+    def release(self, vehicle_id: str) -> int:
+        """Free all slots held by vehicle_id. Returns number of slots freed."""
+        with self._lock:
+            slots = self._vehicle_slots.pop(vehicle_id, set())
+            for pair in slots:
+                self._table.pop(pair, None)
+            return len(slots)
+
+    def release_expired(self, current_timestep: int) -> int:
+        """Purge all slots whose timestep is in the past. Returns count freed."""
+        with self._lock:
+            expired = [p for p in self._table if p.timestep < current_timestep]
+            for pair in expired:
+                vehicle_id = self._table.pop(pair)
+                self._vehicle_slots.get(vehicle_id, set()).discard(pair)
+            return len(expired)
+
+    # ------------------------------------------------------------------
+    # Diagnostics
+    # ------------------------------------------------------------------
+
+    def occupancy(self) -> int:
+        with self._lock:
+            return len(self._table)
+
+    def vehicles(self) -> List[str]:
+        with self._lock:
+            return list(self._vehicle_slots.keys())
+
+    def __repr__(self) -> str:
+        return f"ReservationTable(slots={self.occupancy()}, vehicles={len(self._vehicle_slots)})"
