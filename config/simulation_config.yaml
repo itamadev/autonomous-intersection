@@ -1,0 +1,28 @@
+carla:
+  host: "localhost"
+  port: 2000
+  town: "Town05"
+  tick_rate: 20           # ticks per second (fixed_delta = 1/tick_rate)
+
+tile_grid:
+  rows: 10
+  cols: 10
+
+scheduling:
+  policy: "fifo"          # options: fifo | priority | greedy_lookahead
+  retry_buffer_seconds: 1.0
+  late_arrival_threshold: 0.5
+
+vehicle:
+  approach_distance_m: 50.0
+  default_speed_ms: 8.0   # ~29 km/h urban speed
+
+scenario:
+  duration_seconds: 300
+  densities:
+    light:     200
+    moderate:  500
+    heavy:     900
+    saturated: 1200
+
+traffic_volume_csv: "config/traffic_volume.csv"
