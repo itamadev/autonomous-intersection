@@ -1,11 +1,14 @@
 from __future__ import annotations
-from typing import Optional, Union
+from typing import TYPE_CHECKING, Optional, Union
 from .trajectory_planner import TrajectoryPlanner
 from .speed_controller import SpeedController
 from ...carla_interface.i_carla_interface import ICarlaInterface
 from ...agents.intersection.intersection_manager import IntersectionManager
 from ...protocol import ReservationRequest, ReservationGrant, ReservationDeny, ReservationCancel
 from ...state.vehicle_state import VehicleState, ReservationStatus
+
+if TYPE_CHECKING:
+    from ...network.intersection_network import IntersectionNetwork
 
 
 _APPROACH_DISTANCE_M = 50.0     # metres: start reservation process at this distance
@@ -19,11 +22,11 @@ class VehicleAgent:
     Each tick the agent:
       1. Reads its current state from WorldStateProvider
       2. Detects whether it is approaching a managed intersection
-      3. Sends a ReservationRequest if needed
+      3. Sends a ReservationRequest via IntersectionNetwork if needed
       4. Follows the granted speed profile, or decelerates on denial
-      5. Notifies the manager when it has cleared the intersection
+      5. Notifies the network when it has cleared the intersection
 
-    Depends only on ICarlaInterface and IntersectionManager — never
+    Depends only on ICarlaInterface and IntersectionNetwork — never
     on concrete CARLA types (Dependency Inversion).
     """
 
@@ -33,11 +36,13 @@ class VehicleAgent:
         carla: ICarlaInterface,
         planner: TrajectoryPlanner,
         controller: SpeedController,
+        network: Optional[IntersectionNetwork] = None,
     ) -> None:
         self.vehicle_id = vehicle_id
         self._carla = carla
         self._planner = planner
         self._controller = controller
+        self._network: Optional[IntersectionNetwork] = network
 
         self._current_grant: Optional[ReservationGrant] = None
         self._target_manager: Optional[IntersectionManager] = None
@@ -73,9 +78,12 @@ class VehicleAgent:
     def _handle_idle(self, state: VehicleState, sim_time: float) -> None:
         """
         TODO: detect nearby intersection using CARLA waypoint API.
-        When within APPROACH_DISTANCE_M, compute trajectory and send request.
+        When within APPROACH_DISTANCE_M, compute trajectory and send request
+        via self._network.handle_request() (or directly to self._target_manager).
         """
-        pass  # Implementation depends on CARLA waypoint integration
+        if self._network is not None:
+            self._target_manager = self._network.current_manager_for(self.vehicle_id)
+        # Full implementation depends on CARLA waypoint integration (Phase 2)
 
     def _follow_grant(self, state: VehicleState) -> None:
         """Apply the confirmed speed profile from the grant."""
@@ -95,9 +103,14 @@ class VehicleAgent:
         pass
 
     def _check_cleared(self, state: VehicleState) -> None:
-        """Notify manager once the vehicle exits the intersection."""
-        # TODO: detect exit via CARLA waypoint and call manager.on_vehicle_cleared()
-        pass
+        """Notify network once the vehicle exits the intersection."""
+        # TODO: detect exit via CARLA waypoint (Phase 2)
+        # When exit is confirmed:
+        if self._network is not None:
+            self._target_manager = self._network.on_vehicle_cleared(self.vehicle_id)
+        elif self._target_manager is not None:
+            self._target_manager.on_vehicle_cleared(self.vehicle_id)
+            self._target_manager = None
 
     # ------------------------------------------------------------------
     # Protocol callbacks (called by IntersectionManager responses)

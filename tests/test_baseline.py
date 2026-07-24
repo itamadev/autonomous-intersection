@@ -1,0 +1,117 @@
+"""
+Unit tests for WebsterBaseline.
+All tests run without CARLA — baseline is pure Python.
+"""
+from __future__ import annotations
+import pytest
+from src.analytics.baseline import WebsterBaseline
+from src.analytics.scenario_runner import (
+    ScenarioRunner, TrafficDensity, DENSITY_SPAWN_RATES, make_scenario_runner
+)
+from src.protocol import ReservationGrant, ReservationDeny
+from src.state.tile_grid import TileTimePair
+from src.protocol import ReservationRequest
+
+
+def _make_request(vehicle_id: str = "v1") -> ReservationRequest:
+    return ReservationRequest(
+        vehicle_id=vehicle_id,
+        length=4.5,
+        width=2.0,
+        arrival_time=10.0,
+        speed=8.0,
+        trajectory=[TileTimePair(tile_id=1, timestep=10)],
+    )
+
+
+class TestWebsterCycleLength:
+    def test_cycle_length_is_positive(self):
+        b = WebsterBaseline(spawn_rate=200 / 3600)
+        assert b.cycle_length > 0
+
+    def test_heavier_density_gives_longer_cycle(self):
+        light = WebsterBaseline(spawn_rate=200 / 3600)
+        heavy = WebsterBaseline(spawn_rate=900 / 3600)
+        assert heavy.cycle_length > light.cycle_length
+
+    def test_cycle_length_components(self):
+        b = WebsterBaseline(spawn_rate=0.0)
+        # At zero flow: Y=0, L=8s → C = (12+5)/(1-0) = 17s
+        assert b.cycle_length == pytest.approx(17.0, rel=0.01)
+
+    def test_saturated_density_caps_y(self):
+        # At very high flow, Y is capped at 0.95 to avoid infinity
+        b = WebsterBaseline(spawn_rate=1200 / 3600)
+        assert b.cycle_length < 1000  # should not blow up
+
+
+class TestWebsterSignalPhases:
+    def test_green_phase_returns_grant(self):
+        b = WebsterBaseline(spawn_rate=200 / 3600)
+        req = _make_request("v_green")
+        vehicle_phase = hash("v_green") % 4
+        # Place sim_time so that phase_index == vehicle_phase
+        green_time = vehicle_phase * b.green_duration + 0.1
+        result = b.handle_request(req, current_time=green_time)
+        assert isinstance(result, ReservationGrant)
+        assert result.vehicle_id == "v_green"
+
+    def test_red_phase_returns_deny(self):
+        b = WebsterBaseline(spawn_rate=200 / 3600)
+        req = _make_request("v_red")
+        vehicle_phase = hash("v_red") % 4
+        # Place sim_time in a phase that is NOT this vehicle's green
+        wrong_phase = (vehicle_phase + 1) % 4
+        red_time = wrong_phase * b.green_duration + 0.1
+        result = b.handle_request(req, current_time=red_time)
+        assert isinstance(result, ReservationDeny)
+
+    def test_deny_retry_time_is_in_future(self):
+        b = WebsterBaseline(spawn_rate=200 / 3600)
+        req = _make_request("v_red")
+        vehicle_phase = hash("v_red") % 4
+        wrong_phase = (vehicle_phase + 1) % 4
+        current_time = wrong_phase * b.green_duration + 0.1
+        result = b.handle_request(req, current_time=current_time)
+        assert isinstance(result, ReservationDeny)
+        assert result.earliest_retry_time > current_time
+
+    def test_grant_speed_profile_matches_request_speed(self):
+        b = WebsterBaseline(spawn_rate=200 / 3600)
+        req = _make_request("v_green")
+        vehicle_phase = hash("v_green") % 4
+        green_time = vehicle_phase * b.green_duration + 0.1
+        result = b.handle_request(req, current_time=green_time)
+        assert isinstance(result, ReservationGrant)
+        assert all(s == req.speed for s in result.speed_profile)
+
+    def test_cycle_wraps_correctly(self):
+        """Requests at sim_time = cycle_length + delta behave same as delta."""
+        b = WebsterBaseline(spawn_rate=200 / 3600)
+        req = _make_request("v1")
+        t1 = 0.5
+        t2 = b.cycle_length + 0.5
+        r1 = b.handle_request(req, current_time=t1)
+        r2 = b.handle_request(req, current_time=t2)
+        assert type(r1) == type(r2)
+
+
+class TestWebsterIntegration:
+    def test_combined_baseline_run_produces_metrics(self):
+        """Short baseline run through ScenarioRunner returns valid ScenarioMetrics."""
+        config = {
+            "carla": {"tick_rate": 20},
+            "tile_grid": {"rows": 10, "cols": 10},
+            "scenario": {"duration_seconds": 2},
+        }
+        runner = make_scenario_runner(config)
+        baseline = WebsterBaseline(spawn_rate=DENSITY_SPAWN_RATES[TrafficDensity.LIGHT])
+        metrics = runner.run_scenario(
+            TrafficDensity.LIGHT,
+            "Webster",
+            request_handler=baseline.handle_request,
+        )
+        assert metrics.policy_name == "Webster"
+        assert metrics.scenario_name == "Light"
+        assert metrics.total_grants >= 0
+        assert metrics.total_denials >= 0

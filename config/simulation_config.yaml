@@ -26,3 +26,34 @@ scenario:
     saturated: 1200
 
 traffic_volume_csv: "config/traffic_volume.csv"
+
+# Multi-intersection network topology (used by MockTopologyLoader on macOS/CI).
+# On Ubuntu with live CARLA, CarlaTopologyLoader discovers topology automatically
+# and ignores this section entirely.
+network:
+  intersections:
+    - id: "INT_01"
+      x: 0.0
+      y: 0.0
+      lane_count: 4
+    - id: "INT_02"
+      x: 100.0
+      y: 0.0
+      lane_count: 4
+    - id: "INT_03"
+      x: 100.0
+      y: 100.0
+      lane_count: 4
+    - id: "INT_04"
+      x: 0.0
+      y: 100.0
+      lane_count: 4
+  roads:
+    - { from: "INT_01", to: "INT_02", length_m: 100.0, speed_limit_ms: 8.0 }
+    - { from: "INT_02", to: "INT_01", length_m: 100.0, speed_limit_ms: 8.0 }
+    - { from: "INT_02", to: "INT_03", length_m: 100.0, speed_limit_ms: 8.0 }
+    - { from: "INT_03", to: "INT_02", length_m: 100.0, speed_limit_ms: 8.0 }
+    - { from: "INT_03", to: "INT_04", length_m: 100.0, speed_limit_ms: 8.0 }
+    - { from: "INT_04", to: "INT_03", length_m: 100.0, speed_limit_ms: 8.0 }
+    - { from: "INT_04", to: "INT_01", length_m: 100.0, speed_limit_ms: 8.0 }
+    - { from: "INT_01", to: "INT_04", length_m: 100.0, speed_limit_ms: 8.0 }
