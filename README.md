@@ -1,32 +1,36 @@
 # Autonomous Intersection Manager
 **Course 20973 — Workshop in Autonomous Systems Simulation**
 
-A reservation-based multi-agent intersection management system built on CARLA.
+A reservation-based multi-agent intersection management system built on SUMO + TraCI.
 Vehicles negotiate passage through intersections via a tile-grid scheduling protocol,
 replacing conventional traffic signals entirely.
+
+> The project was originally scoped around CARLA; see [docs/PLAN.md](docs/PLAN.md) for the
+> rationale behind switching to SUMO. `docs/SPEAKER_NOTES.md` is left as a historical record
+> of the CARLA-era design review.
 
 ---
 
 ## Quick Start
 
-### On macOS (no CARLA required)
+### Current: mock mode (no simulator required)
 ```bash
 pip install -r requirements.txt
-python main.py --mock        # runs with CarlaSimMock
+python main.py --mock        # runs with CarlaSimMock (in-memory stub)
 pytest                       # run all tests
 ```
 
-### On Ubuntu / Windows (with CARLA)
+### Target: with SUMO (Phase 2, in progress — see docs/PLAN.md)
 ```bash
-# 1. Start CARLA server
-./CarlaUE4.sh -quality-level=Low   # Linux
-CarlaUE4.exe -quality-level=Low    # Windows
+# 1. Install SUMO
+brew install sumo            # macOS
+pip install traci sumolib
 
 # 2. Install dependencies
 pip install -r requirements.txt
 
 # 3. Run
-python main.py --host localhost --port 2000
+python main.py --all
 ```
 
 ---
@@ -39,7 +43,7 @@ autonomous-intersection-manager/
 │   ├── simulation_config.yaml   # all tunable parameters
 │   └── traffic_volume.csv       # hourly vehicle counts (real-world calibration)
 ├── src/
-│   ├── carla_interface/         # ICarlaInterface + CarlaAdapter + CarlaSimMock
+│   ├── carla_interface/         # ISimInterface + SumoAdapter + CarlaSimMock (rename in progress)
 │   ├── agents/
 │   │   ├── vehicle/             # VehicleAgent, TrajectoryPlanner, SpeedController
 │   │   └── intersection/        # IntersectionManager, ConflictDetector, policies/
@@ -64,10 +68,10 @@ autonomous-intersection-manager/
 | Principle | Application |
 |---|---|
 | **Single Responsibility** | Each class has exactly one job — manager schedules, detector checks, controller drives |
-| **Open / Closed** | Swap scheduling policies without touching VehicleAgent or CARLA code |
-| **Liskov Substitution** | CarlaAdapter and CarlaSimMock are fully interchangeable |
-| **Interface Segregation** | ICarlaInterface, ISchedulingPolicy — agents depend only on what they use |
-| **Dependency Inversion** | All agent code depends on abstractions, never on concrete CARLA types |
+| **Open / Closed** | Swap scheduling policies without touching VehicleAgent or simulator code |
+| **Liskov Substitution** | SumoAdapter and CarlaSimMock are fully interchangeable |
+| **Interface Segregation** | ISimInterface, ISchedulingPolicy — agents depend only on what they use |
+| **Dependency Inversion** | All agent code depends on abstractions, never on concrete simulator types |
 
 ---
 

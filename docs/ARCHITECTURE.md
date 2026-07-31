@@ -1,6 +1,6 @@
-# Architecture Document — Autonomous Intersection Manager
+# Architecture Document — Autonomous Intersection Manager (SUMO + TraCI)
 **Course 20973 — Workshop in Autonomous Systems Simulation**
-**Author: Michal Brasal | Platform: CARLA**
+**Author: Michal Brasal | Platform: SUMO + TraCI**
 
 ---
 
@@ -10,10 +10,11 @@
 2. [Architecture Layers](#2-architecture-layers)
 3. [Component Reference](#3-component-reference)
 4. [Reservation Protocol Flow](#4-reservation-protocol-flow)
-5. [Alternative Architectural Decisions](#5-alternative-architectural-decisions)
-6. [SOLID Principles Mapping](#6-solid-principles-mapping)
-7. [Edge Cases & Robustness](#7-edge-cases--robustness)
-8. [KPI Definitions](#8-kpi-definitions)
+5. [SUMO-Specific Design Decisions](#5-sumo-specific-design-decisions)
+6. [Alternative Architectural Decisions](#6-alternative-architectural-decisions)
+7. [SOLID Principles Mapping](#7-solid-principles-mapping)
+8. [Edge Cases & Robustness](#8-edge-cases--robustness)
+9. [KPI Definitions](#9-kpi-definitions)
 
 ---
 
@@ -21,26 +22,39 @@
 
 ### Problem Statement
 
-Conventional traffic signals operate on fixed or adaptive timing cycles, forcing vehicles to idle at red lights even when no conflicting traffic is present. In a world of connected autonomous vehicles, this is fundamentally unnecessary: a vehicle knows exactly when it will arrive at an intersection, how fast it is travelling, and what path it will take. This information can be used to negotiate passage without physical signals at all.
+Conventional traffic signals operate on fixed or adaptive timing cycles, forcing vehicles to idle at red lights even when no conflicting traffic is present. In a world of connected autonomous vehicles, this is unnecessary: a vehicle knows exactly when it will arrive at an intersection, how fast it is travelling, and what path it will take. This information can be used to negotiate passage without physical signals at all.
 
 ### Solution
 
 The Autonomous Intersection Manager (AIM) replaces traffic lights entirely with a **reservation-based protocol**. Each vehicle agent approaching an intersection broadcasts its trajectory — the exact set of intersection tiles it will occupy at each simulation timestep — to a dedicated `IntersectionManager` agent. The manager checks for conflicts in a shared `ReservationTable` and either **grants** passage (reserving those tiles) or **denies** it (returning the earliest available retry time).
 
-The result is a fully decentralised execution (each vehicle acts independently) under centralised coordination (each intersection manager holds authority over its tile space). Vehicles only stop when a genuine conflict exists, eliminating unnecessary idle time and improving throughput, particularly under moderate traffic conditions.
+The result is a fully decentralised execution (each vehicle acts independently) under centralised coordination (each intersection manager holds authority over its tile space).
+
+### Platform: SUMO + TraCI
+
+SUMO (Simulation of Urban MObility) is a purpose-built, open-source microscopic traffic simulator. TraCI (Traffic Control Interface) is its Python API for real-time control — analogous to CARLA's Python SDK but cross-platform and designed for traffic flow research.
+
+**Why SUMO for this project:**
+- Runs natively on macOS (`brew install sumo`) — no Ubuntu, no GPU, no blocked start
+- Simulation runs at up to 100× real-time — the full experiment grid completes in under 3 minutes
+- Purpose-built for traffic flow KPI measurement (exactly what this study measures)
+- TraCI API is stable, well-documented, and pip-installable (`pip install traci`)
+- Built-in traffic light control API makes the fixed-signal baseline trivial to implement
+- Large academic library of validated results — directly comparable to published work
 
 ### Scope
 
-- **Platform**: CARLA Simulator (Unreal Engine 4) with Town05 urban environment
-- **Traffic calibration**: Real hourly vehicle counts from open city traffic data (`traffic_volume.csv`)
-- **Baseline comparison**: Fixed-signal timing (Webster's formula) run through identical `ScenarioRunner` scenarios
-- **Evaluation**: Four traffic density levels — Light (200 veh/hr), Moderate (500), Heavy (900), Saturated (1200+)
+- **Platform**: SUMO 1.19+ with TraCI Python API
+- **Network**: 4-intersection ring topology (custom `.net.xml`), equivalent to CARLA Town05 in traffic flow terms
+- **Traffic calibration**: Real hourly vehicle counts from `traffic_volume.csv`
+- **Baseline comparison**: Fixed-signal timing (Webster's formula) via `WebsterBaseline`
+- **Evaluation**: Four density levels — Light (200 veh/hr), Moderate (500), Heavy (900), Saturated (1200+)
 
 ---
 
 ## 2. Architecture Layers
 
-The system is organised into seven layers with strict unidirectional dependencies — each layer depends only on layers below it.
+The system retains the same 7-layer structure as the CARLA design. The only layer that changes is the bottom one — the simulator interface.
 
 ```
 ┌─────────────────────────────────────────────────────┐
@@ -48,7 +62,8 @@ The system is organised into seven layers with strict unidirectional dependencie
 │  DataCollector · MetricsAggregator · ScenarioRunner  │
 ├─────────────────────────────────────────────────────┤
 │                  Network Layer                       │
-│    IntersectionNetwork · NetworkTopologyLoader       │
+│    IntersectionNetwork · Router · Topology           │
+│    SumoNetworkLoader · IntersectionNetworkFactory    │
 ├──────────────────────┬──────────────────────────────┤
 │    Agent Layer       │      Agent Layer              │
 │    (Vehicle)         │      (Intersection)           │
@@ -64,202 +79,274 @@ The system is organised into seven layers with strict unidirectional dependencie
 │  TrafficVolumeConfig                                 │
 ├──────────────────────────────────────────────────────┤
 │                 Interface Layer                      │
-│  ICarlaInterface · CarlaAdapter · CarlaSimMock        │
+│  ISimInterface · SumoAdapter · CarlaSimMock          │
 │  WorldStateProvider                                  │
 ├──────────────────────────────────────────────────────┤
-│                  CARLA Simulation Layer              │
-│  CARLA Server · VehicleSpawner · SensorManager       │
+│               SUMO Simulation Layer                  │
+│  SUMO Process (sumo/sumo-gui) · TraCI socket         │
+│  network.net.xml · routes.rou.xml · simulation.sumocfg│
 └──────────────────────────────────────────────────────┘
 ```
 
 ### Layer Responsibilities
 
-| Layer | Responsibility | CARLA Dependency |
+| Layer | Responsibility | SUMO Dependency |
 |---|---|---|
-| CARLA Simulation | Physics, rendering, vehicle spawning | Yes — runtime only |
-| Interface | Abstracts CARLA API; enables OS-agnostic testing | Adapter: Yes; Mock: No |
+| SUMO Simulation | 2D microscopic traffic physics, vehicle kinematics | Yes — external process |
+| Interface | Abstracts TraCI API; enables OS-agnostic testing | Adapter: Yes; Mock: No |
 | State | Shared data structures — tile grid, reservation table | No |
 | Protocol | Message definitions — the language agents speak | No |
 | Agent (Vehicle) | Individual vehicle decision-making and speed control | Via Interface only |
 | Agent (Intersection) | Scheduling, conflict detection, tile management | No |
-| Network | Multi-intersection graph and vehicle routing | No |
+| Network | Multi-intersection graph, routing, topology loading | Loader: reads `.net.xml` |
 | Analytics | Observation, metrics collection, KPI reporting | No |
+
+### What Changed vs. CARLA Architecture
+
+| Layer | CARLA | SUMO |
+|---|---|---|
+| Bottom layer | Unreal Engine 4 / CARLA server | SUMO process + TraCI socket |
+| Interface concrete | `CarlaAdapter` | `SumoAdapter` |
+| Interface abstract | `ICarlaInterface` | `ISimInterface` (renamed) |
+| Topology loader | `CarlaTopologyLoader` (BFS over waypoints) | `SumoNetworkLoader` (parse `.net.xml`) |
+| Trajectory | CARLA waypoint API | SUMO internal edge shapes |
+| Agent FSM hooks | `actor.get_transform()` | `traci.vehicle.*` queries |
+| Everything else | Unchanged | Unchanged |
 
 ---
 
 ## 3. Component Reference
 
-### 3.1 CARLA Simulation Layer
+### 3.1 SUMO Simulation Layer
 
-#### `CARLA Server`
-The Unreal Engine 4 runtime. Manages rigid-body physics, lighting, sensor simulation, and the authoritative world state. Operates in synchronous mode (`fixed_delta_seconds = 0.05s`, 20 ticks/second) to ensure deterministic, reproducible results.
+#### SUMO Process
+SUMO runs as a separate process, controlled entirely via the TraCI socket protocol. It manages vehicle kinematic physics (acceleration/deceleration models, lane changes, following behaviour) using the Krauss car-following model by default.
 
-#### `VehicleSpawner`
-Reads hourly spawn rates from `TrafficVolumeConfig` and schedules vehicle creation events accordingly. Decoupled from CARLA at the logic level — the actual `spawn_actor()` call is injected via `ICarlaInterface`.
+Operating mode: **synchronous** — `traci.simulationStep()` advances time by one configured step (`--step-length 0.05` for 20 steps/second, matching the original CARLA tick rate). The simulation does not advance until the Python controller calls `simulationStep()`.
 
-#### `SensorManager`
-Attaches LIDAR and collision sensors to vehicle actors. Provides raw data to agents for proximity detection and collision verification during evaluation runs.
+#### Network Definition (`.net.xml`)
+Describes roads, junctions, and lanes in SUMO's XML format. Generated with `netgenerate` or `netedit`. For this project: a 4-intersection ring with 4-way junctions, 2-lane roads, 200m segments, speed limit 50 km/h.
+
+```xml
+<!-- sumo/network.net.xml (excerpt) -->
+<junction id="INT_NORTH" type="priority" x="0.0" y="200.0" .../>
+<junction id="INT_EAST"  type="priority" x="200.0" y="0.0" .../>
+<edge id="NORTH_TO_EAST" from="INT_NORTH" to="INT_EAST" .../>
+```
+
+Junction types are set to `"priority"` so that SUMO's built-in right-of-way logic is disabled — AIM protocol takes full control of access.
+
+#### Routes Definition (`.rou.xml`)
+Defines vehicle types and 8 named routes through the network (one per direction pair):
+
+```xml
+<vType id="DEFAULT_VEHTYPE" accel="2.6" decel="4.5" length="5.0" maxSpeed="13.9"/>
+<route id="N_to_S" edges="NORTH_TO_INT INT_TO_SOUTH"/>
+<route id="N_to_E" edges="NORTH_TO_INT INT_TO_EAST"/>
+<!-- ... 6 more routes ... -->
+```
 
 ---
 
 ### 3.2 Interface Layer
 
-#### `ICarlaInterface` *(Abstract)*
-The single seam between agent code and the CARLA runtime. Defines: `connect()`, `disconnect()`, `spawn_vehicle()`, `destroy_vehicle()`, `set_speed()`, `set_waypoint()`, `get_vehicle_state()`, `get_all_vehicle_states()`, `get_simulation_time()`, `tick()`.
+#### `ISimInterface` *(Abstract — renamed from `ICarlaInterface`)*
 
-No agent class imports `carla` directly — all CARLA interaction flows through this interface.
+The single seam between agent code and any simulator. Contract is identical to the original `ICarlaInterface` — only the name changes. All existing unit tests that use `CarlaSimMock` continue to work with zero modification.
 
-#### `CarlaAdapter`
-Concrete implementation for Ubuntu/Windows with a live CARLA server. Translates interface calls into CARLA Python API calls (`actor.get_transform()`, `world.spawn_actor()`, etc.).
+```python
+class ISimInterface(ABC):
+    def connect(self, **kwargs) -> None: ...
+    def disconnect(self) -> None: ...
+    def spawn_vehicle(self, vehicle_id: str, route_id: str, depart: float) -> str: ...
+    def destroy_vehicle(self, vehicle_id: str) -> None: ...
+    def set_speed(self, vehicle_id: str, speed: float) -> None: ...
+    def get_vehicle_state(self, vehicle_id: str) -> VehicleState: ...
+    def get_all_vehicle_states(self) -> dict[str, VehicleState]: ...
+    def get_simulation_time(self) -> float: ...
+    def tick(self) -> None: ...
+```
+
+#### `SumoAdapter`
+Concrete `ISimInterface` implementation using TraCI. Starts the SUMO process, opens the TraCI socket, and translates interface calls into TraCI API calls.
+
+Key TraCI calls:
+
+| Interface method | TraCI call |
+|---|---|
+| `connect()` | `traci.start(["sumo", "-c", config_path])` |
+| `disconnect()` | `traci.close()` |
+| `spawn_vehicle()` | `traci.vehicle.add(id, route, depart=t)` |
+| `destroy_vehicle()` | `traci.vehicle.remove(id)` |
+| `set_speed()` | `traci.vehicle.setSpeed(id, speed)` |
+| `get_vehicle_state()` | `traci.vehicle.getPosition()` + `getSpeed()` + `getRoadID()` + `getAngle()` |
+| `get_simulation_time()` | `traci.simulation.getTime()` |
+| `tick()` | `traci.simulationStep()` |
+
+`VehicleState` gains a new `road_id: str` field — the SUMO edge ID the vehicle is currently on. This is used by `VehicleAgent._check_cleared()` to detect intersection exit (internal SUMO edges start with `:`).
 
 #### `CarlaSimMock`
-In-memory stub implementation for macOS and unit testing. All vehicle states are manually injectable via `set_mock_state()`. Records every `set_speed()` and `set_waypoint()` call for assertion in tests. Enables the entire agent layer to be tested without a simulator.
+Unchanged. Still the in-memory stub for unit tests. `road_id` defaults to `"road_0"` (non-internal edge) so existing tests are not affected.
 
 #### `WorldStateProvider`
-Fetches and caches all vehicle states once per tick before any agent runs. Guarantees that all agents see a consistent world snapshot within a single tick, preventing race conditions caused by mid-tick state changes.
+Unchanged. Fetches and caches all vehicle states once per tick before any agent runs. Guarantees consistent world snapshot within a single tick.
 
 ---
 
 ### 3.3 State Layer
 
-#### `TileGrid`
-Divides an intersection's physical area into an N×N grid of tiles. Each tile has a flat integer `tile_id` (row × cols + col). Provides `tile_id()`, `tile_coords()`, and `neighbours()` methods.
+Unchanged from CARLA design.
 
-**Granularity trade-off**: A finer grid (e.g. 20×20) reduces false conflicts between vehicles on non-overlapping paths, improving throughput. A coarser grid (e.g. 5×5) reduces computation but may block vehicles that could physically co-exist. Default: 10×10, configurable in `simulation_config.yaml`.
+#### `VehicleState` — one new field
 
-#### `ReservationTable`
-The ground truth of which vehicle occupies which tile at which timestep. Implemented as a `Dict[TileTimePair, vehicle_id]`. Thread-safe via `threading.RLock()` — a reentrant lock that allows a single thread to acquire it multiple times (used during grant + cleanup in one atomic operation). Provides `reserve()`, `release()`, `release_expired()`, `find_conflict()`, and `owner()`.
+```python
+@dataclass
+class VehicleState:
+    vehicle_id: str
+    x: float
+    y: float
+    speed: float
+    heading: float
+    road_id: str = ""        # NEW: SUMO edge ID; starts with ":" if inside a junction
+```
 
-#### `VehicleState`
-Dataclass snapshot of a vehicle's position, speed, heading, and reservation status at a given tick. Immutable within a tick — agents read from `WorldStateProvider`'s cache and never write back to it.
-
-#### `TrafficVolumeConfig`
-Loads real-world hourly vehicle count data from a CSV file. Provides `spawn_rate_at(hour)` → vehicles/second. Used by `VehicleSpawner` to calibrate simulation density to match observed real-world traffic distributions, making KPI results directly comparable to published city data.
+The `road_id` field enables `_check_cleared()` without any additional TraCI calls in the agent tick — it's already in the state snapshot.
 
 ---
 
 ### 3.4 Protocol Layer
 
-All messages are Python `dataclass` instances — immutable, hashable, and trivially serialisable.
-
-#### `ReservationRequest`
-Sent by `VehicleAgent` to `IntersectionManager`.
-
-| Field | Type | Description |
-|---|---|---|
-| `vehicle_id` | str | Unique vehicle identifier |
-| `length`, `width` | float | Physical dimensions in metres |
-| `arrival_time` | float | Projected simulation timestamp at intersection entry |
-| `speed` | float | Speed at arrival in m/s |
-| `trajectory` | List[TileTimePair] | Every (tile_id, timestep) the vehicle will occupy |
-| `request_id` | str | UUID — links request to grant/deny response |
-
-#### `ReservationGrant`
-Sent by `IntersectionManager` to `VehicleAgent` on success.
-
-| Field | Type | Description |
-|---|---|---|
-| `confirmed_arrival_time` | float | Exact timestep the vehicle must arrive |
-| `speed_profile` | List[float] | Target speed (m/s) at each tick during traversal |
-| `reserved_tiles` | List[TileTimePair] | Confirmed tile-time slots (now locked in table) |
-
-#### `ReservationDeny`
-Sent by `IntersectionManager` to `VehicleAgent` on conflict.
-
-| Field | Type | Description |
-|---|---|---|
-| `reason` | DenyReason | CONFLICT / MANAGER_FULL / INVALID_REQUEST / TIMEOUT |
-| `earliest_retry_time` | float | When the vehicle should re-request (used to compute deceleration) |
-
-#### `ReservationCancel`
-Sent by `VehicleAgent` when plans change mid-approach. Triggers immediate tile release in the manager.
+Unchanged. All four message types (`ReservationRequest`, `ReservationGrant`, `ReservationDeny`, `ReservationCancel`) are pure Python dataclasses with no simulator dependency.
 
 ---
 
 ### 3.5 Agent Layer — Intersection
 
-#### `IntersectionManager`
-One instance per managed intersection. Accepts `ReservationRequest` messages, delegates evaluation to the injected `ISchedulingPolicy`, and — if granted — atomically reserves tiles in the `ReservationTable`. Tracks grant/denial counts and exposes `denial_rate` for analytics.
-
-The scheduling algorithm is **fully swappable** at construction time:
-```python
-manager = IntersectionManager("INT_01", policy=FIFOPolicy())       # default
-manager = IntersectionManager("INT_01", policy=PriorityPolicy())   # future
-```
-
-#### `ISchedulingPolicy` *(Abstract)*
-Single method: `evaluate(request, table, current_time) → Grant | Deny`.
-
-Must **not** mutate the `ReservationTable` — mutation is the manager's responsibility. This separation ensures the policy is purely functional and trivially unit-testable.
-
-#### `FIFOPolicy`
-First-come, first-served. Grants if `find_conflict()` returns `None`; denies otherwise. Speed profile is flat at the requested arrival speed. Retry time is `arrival_time + 1.0s`. This is the primary baseline policy for AIM performance evaluation.
-
-#### `PriorityPolicy` *(Planned)*
-Emergency vehicles (ambulance, fire truck) pre-empt existing grants. **Will release the conflicting reservation and re-grant to the emergency vehicle.** Falls back to FIFO for standard vehicles.
-
-#### `ConflictDetector`
-Stateless utility. Given a trajectory and a `ReservationTable`, finds the first conflicting `TileTimePair` and its owner. Kept separate from `IntersectionManager` to enforce Single Responsibility: the manager orchestrates; the detector only answers boolean conflict queries.
+Unchanged. `IntersectionManager`, `ConflictDetector`, `FIFOPolicy`, `ISchedulingPolicy` have no simulator dependency and required no modifications.
 
 ---
 
 ### 3.6 Agent Layer — Vehicle
 
-#### `VehicleAgent`
-Finite state machine with five states: `IDLE → REQUESTING → GRANTED/DENIED → CLEARING → IDLE`.
+`VehicleAgent`'s FSM skeleton is unchanged. The five TODO stubs are now implemented using TraCI queries exposed via `ISimInterface`:
 
-Each tick:
-1. Read state from `WorldStateProvider`
-2. If `IDLE`: detect intersection within approach distance; compute trajectory; send request
-3. If `REQUESTING`: check for late-arrival delta; cancel and re-request if threshold exceeded
-4. If `GRANTED`: follow speed profile from grant
-5. If `DENIED`: decelerate; retry at `earliest_retry_time`
-6. If `CLEARING`: detect exit from intersection bounding box; notify manager; return to `IDLE`
+#### `_handle_idle()` — detect approaching intersection
+Uses `traci.vehicle.getNextTLS()` (accessible via the adapter) to detect proximity to a junction. Traffic Light Systems (TLS) in SUMO are co-located with junctions — this is a reliable proximity signal even when AIM has disabled the actual signals.
+
+```python
+def _handle_idle(self, state: VehicleState, sim_time: float) -> None:
+    tls_entries = traci.vehicle.getNextTLS(self._vehicle_id)
+    if not tls_entries:
+        return
+    tls_id, _, dist, _ = tls_entries[0]
+    if dist < self._config.approach_distance_m:
+        trajectory = self._planner.plan(self._vehicle_id, self._adapter,
+                                        self._tile_grid, sim_time + dist / state.speed)
+        self._send_request(trajectory, sim_time)
+        self._state = AgentState.REQUESTING
+```
+
+#### `_follow_grant()` — execute speed profile
+Indexes into the granted `speed_profile` list by elapsed ticks since `confirmed_arrival_time`. Calls `adapter.set_speed()` each tick.
+
+#### `_handle_denial()` — decelerate and retry
+Gradually reduces speed while waiting for `earliest_retry_time`. Transitions back to `IDLE` when retry time is reached, triggering a fresh `ReservationRequest` on the next tick.
+
+#### `_check_late_arrival()` — cancel on trajectory drift
+Compares current simulation time against `confirmed_arrival_time`. If delta exceeds `LATE_ARRIVAL_THRESHOLD_S` (default 0.5s), sends `ReservationCancel` and resets to `IDLE`.
+
+#### `_check_cleared()` — detect junction exit
+SUMO internal junction edges have IDs starting with `:` (e.g., `:INT_NORTH_0_0`). When `state.road_id` no longer starts with `:`, the vehicle has fully exited the junction.
+
+```python
+def _check_cleared(self, state: VehicleState) -> None:
+    if self._inside_junction and not state.road_id.startswith(":"):
+        self._manager.on_vehicle_cleared(self._vehicle_id)
+        self._state = AgentState.IDLE
+        self._inside_junction = False
+    elif state.road_id.startswith(":"):
+        self._inside_junction = True
+```
 
 #### `TrajectoryPlanner`
-Converts a vehicle's current speed, position, and intersection geometry into a `List[TileTimePair]`. Uses CARLA's waypoint API to trace the exact path (with turning radius) through the tile grid. Applies a 0.3m safety buffer (inflated bounding box) to prevent near-miss conflicts.
+Replaces geometric approximation with SUMO internal edge shape data:
 
-#### `SpeedController`
-Translates high-level speed intentions (`set_target_speed`, `decelerate`, `stop`) into CARLA `apply_control()` calls. Maintains a per-vehicle speed history. Decoupled from `VehicleAgent`: the agent decides what speed to target; the controller executes it.
+1. Get the vehicle's planned route via `traci.vehicle.getRoute()`
+2. Filter to internal junction edges (IDs starting with `:`)
+3. Get each edge's lane shape via `traci.lane.getShape(edge + "_0")`
+4. Map each coordinate point (inflated by 0.3m safety buffer) to a `tile_id` in `TileGrid`
+5. Assign timesteps based on constant-speed traversal at grant speed
+
+`TileGrid` gains a new method `tile_id_from_xy(x, y)` that converts world coordinates (metres, matching SUMO's coordinate system) to a tile ID given the intersection's origin coordinates and tile size.
 
 ---
 
 ### 3.7 Network Layer
 
-#### `IntersectionNetwork`
-Maintains a directed graph of `IntersectionManager` instances. When a vehicle clears one intersection, the network identifies the next manager on its path and registers it as the vehicle's new target.
+#### `IntersectionNetwork`, `Router`, `Topology`
+Unchanged. No simulator dependency.
 
-#### `NetworkTopologyLoader`
-Reads CARLA's Town05 waypoint graph and identifies all 4-way intersections (nodes with ≥4 distinct incoming lane directions). Initialises one `IntersectionManager` per intersection and builds the adjacency graph. Can also load from a static YAML config (used during macOS development with `CarlaSimMock`).
+#### `SumoNetworkLoader`
+New class implementing the `NetworkTopologyLoader` strategy for SUMO networks. Uses `sumolib` to parse `.net.xml`:
+
+```python
+import sumolib
+
+class SumoNetworkLoader:
+    def load(self, net_file: str) -> Topology:
+        net = sumolib.net.readNet(net_file)
+        topology = Topology()
+        junctions = [n for n in net.getNodes()
+                     if len(n.getIncoming()) >= 3]  # 3+ incoming = real junction
+        for j in junctions:
+            x, y = j.getCoord()
+            topology.add_node(j.getID(), x=x, y=y)
+        for j in junctions:
+            for edge in j.getOutgoing():
+                dest_id = edge.getToNode().getID()
+                if topology.has_node(dest_id):
+                    travel_time = edge.getLength() / 13.9  # 50 km/h in m/s
+                    topology.add_edge(j.getID(), dest_id, weight=travel_time)
+        return topology
+```
+
+`make_topology_loader()` updated to accept `source="sumo"` in addition to `"mock"` and `"carla"`.
 
 ---
 
 ### 3.8 Analytics Layer
 
-#### `DataCollector`
-Observer that records all protocol events without coupling to agent logic. Managers and agents call `notify_*` methods; the collector stores structured event objects. Zero impact on system behaviour — can be disabled in production runs.
+#### `DataCollector`, `MetricsAggregator`, `ScenarioRunner`, `ResultsExporter`
+Unchanged. No simulator dependency.
 
-Tracks: `GrantEvent` (vehicle_id, wait_time, trajectory_length), `DenyEvent` (vehicle_id, reason), `ThroughputSnapshot` (vehicles/minute per intersection per tick), `ReservationCancel`.
+#### `ScenarioRunner` — tick loop with SUMO
 
-#### `MetricsAggregator`
-Post-run processor. Computes `ScenarioMetrics` from a `DataCollector` snapshot: mean and P95 wait time, mean throughput, denial rate, total cancellations. Exports to CSV and generates matplotlib comparison plots.
+```python
+# Tick execution order (per simulation step)
+def _tick(self, sim_time: float) -> None:
+    states = self._world_state.refresh()          # pull TraCI state into cache
+    for agent in self._agents:
+        agent.tick(states, sim_time)              # agents read cache, send protocol msgs
+    for manager in self._managers:
+        manager.tick(sim_time)                    # purge expired tile reservations
+    self._record_throughput(sim_time)             # snapshot vehicles cleared this tick
+    self._adapter.tick()                          # traci.simulationStep()
+```
 
-#### `ScenarioRunner`
-Orchestrates the full experiment grid: for each `(TrafficDensity, Policy)` combination, configures the spawner, runs the simulation for `SCENARIO_DURATION_S` seconds, collects metrics, and stores `ScenarioMetrics` for cross-scenario comparison.
-
-#### `BaselineComparator`
-Runs the identical scenario set using a fixed-signal controller (Webster's formula) instead of AIM. Produces side-by-side `ScenarioMetrics` tables that form the primary evidence for the project's KPI evaluation.
+#### `WebsterBaseline`
+Unchanged. The baseline controller runs through the same `ScenarioRunner` with the AIM managers replaced by `WebsterBaseline` instances. SUMO's TLS system is left in its default disabled state — `WebsterBaseline` issues `deny` responses directly in Python, controlling access timing without touching SUMO's signal API.
 
 ---
 
 ## 4. Reservation Protocol Flow
 
-The following sequence executes on every simulation tick (50ms). Multiple vehicles can be at different stages simultaneously.
+Identical to the CARLA design. The protocol is simulator-agnostic.
 
 ```
 VehicleAgent                IntersectionManager           ReservationTable
      │                              │                            │
-     │── detect intersection ──────>│                            │
+     │── detect junction via ──────>│                            │
+     │   traci.getNextTLS()         │                            │
      │                              │                            │
      │── ReservationRequest ───────>│                            │
      │   (trajectory, speed,        │── find_conflict() ────────>│
@@ -270,272 +357,177 @@ VehicleAgent                IntersectionManager           ReservationTable
      │   (speed_profile,            │                            │
      │    confirmed_arrival)        │                            │
      │                              │                            │
-     │   follow speed_profile       │                            │
-     │   traverse intersection      │                            │
+     │   traci.setSpeed() per tick  │                            │
+     │   traverse junction          │                            │
+     │   (road_id starts with ":")  │                            │
      │                              │                            │
-     │── ReservationCancel ─────────│── release(vehicle_id) ────>│
-     │   (on clearance)             │   [tiles freed]            │
+     │── on_vehicle_cleared() ──────│── release(vehicle_id) ────>│
+     │   (road_id no longer ":")    │   [tiles freed]            │
      │                              │                            │
      │                   [DENY path]                             │
      │<── ReservationDeny ──────────│                            │
      │   (earliest_retry_time)      │                            │
      │                              │                            │
-     │   decelerate                 │                            │
+     │   traci.setSpeed(decelerate) │                            │
      │   wait for retry_time        │                            │
      │── ReservationRequest ───────>│  [retry]                   │
-     │   (adjusted trajectory)      │                            │
 ```
 
-### Tick Execution Order (per simulation step)
+### Tick Execution Order
 
 ```
-1. world_state_provider.refresh()         — pull latest CARLA state into cache
+1. world_state_provider.refresh()         — pull all TraCI states into cache
 2. for each vehicle_agent:
        agent.tick(state, sim_time)         — agents read cache, send protocol messages
 3. for each intersection_manager:
        manager.tick(current_timestep)      — purge expired tile reservations
 4. data_collector.notify_throughput(...)  — record vehicles cleared this tick
-5. carla.tick()                           — advance physics engine one step
+5. adapter.tick()                         — traci.simulationStep() advances SUMO by 0.05s
 ```
 
-This order guarantees all agents see the same world state within a tick, and that expired reservations are cleaned up before the next agent cycle.
+---
+
+## 5. SUMO-Specific Design Decisions
+
+### 5.1 Junction Detection: `getNextTLS()` vs. Proximity Check
+
+**Chosen:** `traci.vehicle.getNextTLS()` — returns the next traffic light system on the vehicle's route with its distance.
+
+**Rationale:** SUMO junctions are associated with TLS objects even when signals are inactive. `getNextTLS()` gives distance along the planned route — more reliable than Euclidean distance because it respects the road network topology. A vehicle on a parallel road 15m away but not approaching a junction will not trigger a false positive.
+
+**Alternative rejected:** Euclidean distance to junction coordinates. Fails on roads that run close to but not toward a junction.
 
 ---
 
-## 5. Alternative Architectural Decisions
+### 5.2 Junction Exit Detection: `road_id.startswith(":")`
 
-Each of the following decisions was evaluated before committing to the current design. These trade-offs are documented here for the design review.
+**Chosen:** SUMO internal junction edges have IDs starting with `:junction_id_N_M`. When a vehicle transitions from a `:` edge back to a named edge, it has exited the junction.
 
----
+**Rationale:** Zero extra TraCI calls — `road_id` is already read once per tick as part of `get_vehicle_state()`. Detection is exact: the transition happens at the precise moment SUMO considers the vehicle to have left the junction area.
 
-### 5.1 Centralised vs. Decentralised Management
-
-**Option A (chosen): Centralised manager per intersection**
-
-One `IntersectionManager` agent holds authority over each intersection's tile space. Vehicles send requests to the manager; the manager grants or denies.
-
-| Pros | Cons |
-|---|---|
-| Single source of truth — no consensus required | Single point of failure per intersection |
-| Straightforward conflict detection (one lock, one table) | Manager becomes a bottleneck at very high density |
-| Clean separation: vehicles decide when to request; manager decides whether to grant | Communication latency if manager is on a separate thread |
-| Easy to unit test — manager is a standalone class | |
-
-**Option B (rejected): Fully decentralised — vehicle-to-vehicle negotiation**
-
-Vehicles broadcast their trajectory to each other and resolve conflicts via a distributed consensus protocol (e.g., priority by arrival time or vehicle ID).
-
-| Pros | Cons |
-|---|---|
-| No single point of failure | Consensus under concurrent requests is complex (requires distributed locking or leader election) |
-| Scales horizontally | Much harder to test — emergent behaviour from N×N interactions |
-| More realistic for long-term V2V communication research | Violates SOLID's Single Responsibility — each vehicle must both drive and coordinate |
-| | Significantly higher implementation complexity for a solo 3-month project |
-
-**Decision rationale**: Option A provides a cleaner architecture, a simpler conflict model (one lock, one table), and is directly testable without a simulator. The centralised-per-intersection model still allows the system to scale horizontally across multiple intersections — each intersection is independently managed.
+**Alternative rejected:** Euclidean distance from junction centre. SUMO junctions are not perfect circles — a distance threshold would either miss late-clearing vehicles or trigger early for wide junctions.
 
 ---
 
-### 5.2 Synchronous vs. Asynchronous Communication
+### 5.3 Speed Control: `traci.vehicle.setSpeed()` vs. SUMO Autopilot
 
-**Option A (chosen): Synchronous request-response within a tick**
+**Chosen:** `traci.vehicle.setSpeed(id, speed)` overrides SUMO's car-following model with a fixed target speed for that tick. The agent calls this every tick while in `GRANTED` state.
 
-A vehicle sends a `ReservationRequest` and receives a `ReservationGrant` or `ReservationDeny` in the same simulation tick.
+**Rationale:** Gives the agent full control of speed independent of SUMO's internal following model. The grant's `speed_profile` is an exact sequence of target speeds — indexing by elapsed ticks and calling `setSpeed()` implements it directly.
 
-| Pros | Cons |
-|---|---|
-| Deterministic — same inputs always produce same outputs | All vehicles at approach distance request in the same tick, creating a burst |
-| No message queues, no threading complexity | Does not model real-world V2I communication latency |
-| Easier to debug — full request-response visible per tick | |
-| Consistent with CARLA's synchronous simulation mode | |
+**Alternative rejected:** `traci.vehicle.slowDown()` — applies a deceleration over a duration, which conflicts with the per-tick indexed speed profile.
 
-**Option B (rejected): Asynchronous message queues**
-
-Requests are placed in a queue; the manager processes them over multiple ticks; vehicles poll for responses.
-
-| Pros | Cons |
-|---|---|
-| More realistic communication model | Introduces message ordering complexity |
-| Manager can smooth out burst load | Vehicles must handle variable response latency — more complex state machine |
-| | Much harder to reproduce bugs — timing-dependent behaviour |
-| | Out of scope for a solo student project |
-
-**Decision rationale**: Synchronous communication is the right choice for a deterministic simulation evaluated on reproducible KPIs. Real communication latency is a second-order concern that can be modelled as a parameter if needed.
+**Note:** Outside of `GRANTED` state, agents call `setSpeed(-1)` to return control to SUMO's car-following model. This prevents vehicles from holding a stale speed target when not in a managed traversal.
 
 ---
 
-### 5.3 Tile Grid Granularity
+### 5.4 Disabling SUMO's Built-in Right-of-Way
 
-**Option A (chosen): Configurable N×N grid (default 10×10)**
+SUMO junctions with type `"priority"` apply built-in priority rules (yield, stop). This could conflict with the AIM protocol by adding simulator-level delays.
 
-The intersection area is divided into a fixed square grid. Granularity is set in `simulation_config.yaml`.
+**Solution:** Set all managed junctions to type `"right_before_left"` (no inherent priority) in `.net.xml`, and set all vehicles' `speedFactor` distribution to a fixed value. Agents then have full authority over speed via `setSpeed()`.
 
-| Grid size | Tiles | Conflict sensitivity | Computation |
-|---|---|---|---|
-| 5×5 | 25 | High false-positive rate | Very fast |
-| **10×10** | **100** | **Balanced** | **Fast** |
-| 20×20 | 400 | Near-precise | Moderate |
-
-**Option B (rejected): Continuous trajectory intersection testing**
-
-Test whether the physical swept areas of two vehicles' paths geometrically intersect using polygon overlap detection.
-
-| Pros | Cons |
-|---|---|
-| No false conflicts — precise to vehicle shape | Computationally expensive at 20 ticks/second with many vehicles |
-| Handles curved paths naturally | Requires vehicle bounding box in world coordinates per tick |
-| | Significantly harder to implement and test |
-| | Overkill for a simulation study — tile approximation is sufficient at 10×10 |
-
-**Decision rationale**: A 10×10 grid produces acceptably low false-conflict rates while keeping conflict detection O(trajectory_length) — a simple dict lookup per tile-time pair. The tile size at Town05's typical intersection (~15m × 15m) is 1.5m × 1.5m, smaller than a vehicle's width, so the approximation error is negligible.
+**Alternative:** Use junction type `"traffic_light"` and set all signal phases to green. This requires managing SUMO's TLS state via `traci.trafficlight.setPhase()`. Rejected as unnecessarily complex — the `"right_before_left"` approach achieves the same result with zero TraCI overhead.
 
 ---
 
-### 5.4 Scheduling Policy Architecture
+### 5.5 Baseline Implementation Strategy
 
-**Option A (chosen): Pluggable `ISchedulingPolicy` interface**
+**Chosen:** `WebsterBaseline` replaces `FIFOPolicy` in the `IntersectionManager` dependency injection. No SUMO traffic light API involved.
 
-The grant algorithm is injected as a dependency at `IntersectionManager` construction time. Swapping policies requires no changes to any other class.
+`WebsterBaseline.handle_request()` computes a cycle-based grant/deny purely in Python using Webster's formula. The ScenarioRunner is identical for AIM and baseline runs — only the injected handler changes.
 
-| Pros | Cons |
-|---|---|
-| Open/Closed — add new policies without modifying manager | Slight indirection overhead (one virtual method call per request) |
-| Each policy is independently unit-testable | |
-| Enables the comparative benchmarking extension (FIFO vs. Priority vs. GreedyLookAhead) | |
-
-**Option B (rejected): Hardcoded FIFO in IntersectionManager**
-
-The grant logic lives directly in `handle_request()` with no abstraction.
-
-| Pros | Cons |
-|---|---|
-| Simpler initial implementation | Adding a second policy requires modifying IntersectionManager — violates Open/Closed |
-| No interface overhead | Policies cannot be tested independently |
-
-**Decision rationale**: Option A costs nothing at this scale and directly satisfies the Open/Closed principle, which is explicitly graded. The interface also sets up the optional comparative policy study with zero refactoring cost.
+**Alternative rejected:** Using SUMO's native TLS system for the baseline (set phase timings via `traci.trafficlight.setPhase()`). This would produce more realistic signal behavior but would make the baseline incomparable — SUMO's TLS model has different latency characteristics than the Python-level `WebsterBaseline`. Keeping both in Python ensures the comparison is controlled.
 
 ---
 
-### 5.5 CARLA Interface Abstraction
+## 6. Alternative Architectural Decisions
 
-**Option A (chosen): `ICarlaInterface` abstract base class with `CarlaAdapter` and `CarlaSimMock`**
+### 6.1 Centralised vs. Decentralised Management
 
-All agent code depends on the interface. `CarlaAdapter` runs against a live CARLA server; `CarlaSimMock` runs in-memory on any OS.
+Identical analysis as in CARLA architecture. Option A (centralised manager per intersection) is chosen for the same reasons: single source of truth, SOLID compliance, testability.
 
-| Pros | Cons |
-|---|---|
-| Entire agent layer testable without CARLA (macOS, CI) | One extra indirection layer |
-| Satisfies Dependency Inversion principle | Requires discipline to never import `carla` directly in agent code |
-| Mock can inject arbitrary world states for edge-case tests | |
+### 6.2 SUMO vs. CARLA
 
-**Option B (rejected): Direct CARLA API calls in agent classes**
+This is the primary platform decision for this revision.
 
-`VehicleAgent` calls `carla.Actor.get_transform()` directly.
+| Dimension | CARLA | SUMO |
+|---|---|---|
+| Physics fidelity | Full 3D rigid-body + collision | 2D kinematic (Krauss model) |
+| Sensor simulation | LIDAR, cameras, radar | None |
+| macOS support | ❌ GPU + Ubuntu required | ✅ Native |
+| Setup time | 3–4 days | 1 hour |
+| Simulation speed | ~1× real-time | ~100× real-time |
+| Purpose fit | AV perception + control | Traffic flow research |
+| Academic validity | High (AV papers) | High (traffic engineering papers) |
+| Non-AV vehicles | Modellable via sensors | Native SUMO actors |
+| Collision detection | Physics-based | Via ReservationTable (tile overlap) |
 
-| Pros | Cons |
-|---|---|
-| Marginally less code | Untestable without a live CARLA server |
-| | All development must happen on Ubuntu/Windows |
-| | Violates Dependency Inversion — agents coupled to a concrete library |
+**Decision:** SUMO is the correct platform for a traffic flow KPI study. The project's primary research question — "does AIM outperform fixed-signal timing at different traffic densities?" — is answered entirely by flow metrics (wait time, throughput, denial rate). CARLA's 3D physics and sensor simulation are irrelevant to these KPIs and add weeks of setup cost.
 
-**Decision rationale**: The ability to run 21 unit tests on macOS without a CARLA installation was immediately valuable during initial development. The interface abstraction is the single most impactful architectural decision for testability and development velocity.
+**Tradeoff acknowledged:** SUMO does not model non-autonomous vehicles via sensor detection, and cannot produce photorealistic visualizations. These are not requirements for this project's KPIs.
 
----
+### 6.3 ISimInterface Abstraction
 
-### 5.6 State Management: Mutable Shared Table vs. Immutable Event Log
-
-**Option A (chosen): Mutable `ReservationTable` (Dict with RLock)**
-
-A single shared dictionary is the ground truth. Mutations are atomic under a reentrant lock.
-
-| Pros | Cons |
-|---|---|
-| O(1) conflict lookup | Shared mutable state requires careful locking |
-| Simple, direct mental model | |
-| `release_expired()` is O(n) but called once per tick | |
-
-**Option B (rejected): Immutable event log (append-only)**
-
-Reservations are events appended to a log. Conflict detection replays the log to compute current state.
-
-| Pros | Cons |
-|---|---|
-| Full audit trail — every reservation ever made | Conflict detection is O(log_length) — gets slower over time |
-| Naturally thread-safe (append is atomic) | Requires compaction strategy |
-| | Significant over-engineering for a 5-minute simulation run |
-
-**Decision rationale**: The mutable table with a single lock is the correct choice for a bounded simulation. The event log pattern is appropriate for distributed databases — not a single-process simulation.
+The interface abstraction between agent code and the simulator is a key architectural decision independent of which simulator sits behind it: it means all 111 existing unit tests continue to run against `CarlaSimMock` with zero modification, and `SumoAdapter` only needs integration-level testing.
 
 ---
 
-## 6. SOLID Principles Mapping
+## 7. SOLID Principles Mapping
 
 | Principle | Implementation |
 |---|---|
-| **Single Responsibility** | `ConflictDetector` only detects conflicts. `SpeedController` only controls speed. `DataCollector` only records events. `IntersectionManager` only orchestrates — it delegates detection to `ConflictDetector` and policy to `ISchedulingPolicy`. |
-| **Open/Closed** | `IntersectionManager` is closed for modification but open for extension via `ISchedulingPolicy`. Adding `GreedyLookAheadPolicy` requires no changes to any existing class. |
-| **Liskov Substitution** | `CarlaAdapter` and `CarlaSimMock` are fully substitutable implementations of `ICarlaInterface`. Any code that accepts `ICarlaInterface` works identically with both. `FIFOPolicy` and `PriorityPolicy` are substitutable implementations of `ISchedulingPolicy`. |
-| **Interface Segregation** | `ICarlaInterface` covers only what agents need (vehicle state, speed, waypoints) — not the full CARLA API surface. `ISchedulingPolicy` has a single method. Agents depend only on interfaces they actually use. |
-| **Dependency Inversion** | `VehicleAgent` depends on `ICarlaInterface`, not `CarlaAdapter`. `IntersectionManager` depends on `ISchedulingPolicy`, not `FIFOPolicy`. High-level agent logic is never coupled to low-level simulator or algorithm details. |
-
-### Key Interfaces
-
-```python
-class ICarlaInterface(ABC):
-    def connect(self, host, port) -> None: ...
-    def spawn_vehicle(self, blueprint_id, spawn_point_index) -> str: ...
-    def set_speed(self, vehicle_id, speed) -> None: ...
-    def get_vehicle_state(self, vehicle_id) -> VehicleState: ...
-    def tick(self) -> None: ...
-
-class ISchedulingPolicy(ABC):
-    def evaluate(self, request, table, current_time) -> Grant | Deny: ...
-```
+| **Single Responsibility** | `SumoAdapter` only translates TraCI calls. `SumoNetworkLoader` only loads topology from `.net.xml`. `ConflictDetector` only detects conflicts. `DataCollector` only records events. |
+| **Open/Closed** | `IntersectionManager` accepts any `ISchedulingPolicy`. `make_topology_loader()` accepts any source type (`"mock"`, `"sumo"`, `"carla"`) without modifying existing loaders. |
+| **Liskov Substitution** | `SumoAdapter` and `CarlaSimMock` are fully substitutable implementations of `ISimInterface`. `SumoNetworkLoader` and `MockTopologyLoader` are substitutable topology sources. `FIFOPolicy` and `WebsterBaseline` are both valid `ISchedulingPolicy` implementations. |
+| **Interface Segregation** | `ISimInterface` covers only what agents need (8 methods). Agents do not depend on the full TraCI API surface. `ISchedulingPolicy` has a single method. |
+| **Dependency Inversion** | `VehicleAgent` depends on `ISimInterface`, not `SumoAdapter`. `IntersectionManager` depends on `ISchedulingPolicy`, not `FIFOPolicy`. `ScenarioRunner` depends on `ISimInterface` — works identically with mock and live adapters. |
 
 ---
 
-## 7. Edge Cases & Robustness
+## 8. Edge Cases & Robustness
 
 | Scenario | Detection | Response |
 |---|---|---|
-| **Late vehicle arrival** | Agent compares actual position to planned arrival each tick; delta tracked in `VehicleState.late_arrival_delta` | If delta > `LATE_ARRIVAL_THRESHOLD` (0.5s): send `ReservationCancel`, decelerate, re-request with updated trajectory |
-| **Non-autonomous vehicles** | `SensorManager` detects them via LIDAR as obstacles; they cannot send requests | `IntersectionManager` reserves a conservative buffer zone around their last known position; AV agents yield |
-| **Emergency vehicles** | Blueprint ID checked against `EMERGENCY_BLUEPRINTS` set | `PriorityPolicy` pre-empts existing grants — releases conflicting tiles and re-grants to emergency vehicle |
-| **Manager timeout / crash** | Vehicle sets a request timeout (2 ticks); monitors for response | On timeout: treat as `DENY`, decelerate, fallback to stop-before-intersection behaviour |
-| **Double reservation race** | `ReservationTable.reserve()` re-checks conflicts inside the lock after policy `evaluate()` | If race condition detected: returns synthetic `DENY` with `reason=CONFLICT` |
-| **Tile expiry** | `manager.tick(current_timestep)` called each tick | `release_expired()` purges all reservations with `timestep < current_timestep`, freeing tiles for new requests |
-| **Vehicle destroyed mid-reservation** | `VehicleSpawner` tracks active vehicle IDs | On destroy: `manager.on_vehicle_cleared(vehicle_id)` releases all held tiles |
+| **Late vehicle arrival** | `_check_late_arrival()` compares `sim_time` vs `confirmed_arrival_time` each tick | If delta > 0.5s: send `ReservationCancel`, call `setSpeed(-1)` (return to SUMO model), reset to `IDLE` |
+| **Vehicle leaves route** | `traci.vehicle.getRoadID()` changes unexpectedly | `ScenarioRunner` detects vehicle departure via `traci.simulation.getArrivedIDList()`; calls `manager.on_vehicle_cleared()` |
+| **SUMO vehicle removed early** | `traci.vehicle.getIDList()` no longer contains vehicle ID | `WorldStateProvider.refresh()` returns empty state; `ScenarioRunner` removes agent from active list |
+| **Double reservation race** | `ReservationTable.reserve()` re-checks conflicts inside the lock after policy `evaluate()` | Synthetic `DENY` with `reason=CONFLICT` returned; vehicle decelerates and retries |
+| **Tile expiry** | `manager.tick(current_timestep)` called each tick | `release_expired()` purges all reservations with `timestep < current_timestep` |
+| **Manager overload at high density** | `denial_rate` tracked per manager | Logged in `DataCollector`; `IntersectionManager` returns `MANAGER_FULL` deny after queue depth threshold |
+| **Non-autonomous vehicles** | SUMO actors without a `VehicleAgent` | `IntersectionManager` reserves a 2-second buffer around their predicted position (based on speed + heading from `WorldStateProvider`) |
 
 ---
 
-## 8. KPI Definitions
+## 9. KPI Definitions
 
-All KPIs are evaluated per traffic density level and compared against the fixed-signal baseline.
+All KPIs are evaluated per traffic density level and compared against the fixed-signal baseline. Identical to CARLA design — platform-independent.
 
 | KPI | Definition | Unit | Target |
 |---|---|---|---|
 | **Mean wait time** | Average time from first `ReservationRequest` to entering intersection | seconds | < baseline at all densities |
-| **P95 wait time** | 95th percentile wait time — measures worst-case tail behaviour | seconds | < 2× mean |
+| **P95 wait time** | 95th percentile wait time | seconds | < 2× mean |
 | **Throughput** | Vehicles clearing a managed intersection per minute | veh/min | > baseline at light and moderate density |
-| **Denial rate** | Denials / (grants + denials) — indicates saturation level | % | < 15% at moderate, < 40% at heavy |
-| **Cancellation rate** | Cancellations / total requests — indicates late-arrival frequency | % | < 5% |
-| **Zero-collision rate** | Proportion of runs with 0 intersection collisions | % | 100% |
+| **Denial rate** | Denials / (grants + denials) | % | < 15% at moderate, < 40% at heavy |
+| **Cancellation rate** | Cancellations / total requests | % | < 5% |
+| **Zero-collision rate** | Proportion of runs with 0 tile-overlap events in `ReservationTable` | % | 100% |
 
 ### Baseline Comparison Method
 
-The same `ScenarioRunner` scenarios (identical traffic density, identical spawn points, identical seed) are run twice: once with AIM (`FIFOPolicy`) and once with a fixed-cycle traffic light controller using Webster's formula:
+Same `ScenarioRunner`, same traffic density, same random seed, same `TrafficVolumeConfig`. Only the `ISchedulingPolicy` changes: `FIFOPolicy` for AIM runs, `WebsterBaseline` for baseline runs.
 
+Webster's formula (unchanged):
 ```
 C = (1.5L + 5) / (1 - Y)
 
 where:
-  L = total lost time per cycle (assumed 2s per phase × number of phases)
+  L = total lost time per cycle (2s per phase × 4 phases = 8s)
   Y = sum of critical lane flow ratios (q/s for each phase)
   C = optimal cycle length in seconds
 ```
 
-The delta between AIM and baseline KPIs at each density level is the primary evidence for the project's performance evaluation.
+Results exported to `results/aim_results.csv` and `results/baseline_results.csv` with matplotlib comparison plots.
 
 ---
 
-*Document version: 1.0 | Last updated: May 2026*
+*Document version: 2.0 | Last updated: July 2026 | Platform: SUMO + TraCI*

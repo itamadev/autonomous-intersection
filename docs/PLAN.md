@@ -1,28 +1,50 @@
 # Development Plan — Autonomous Intersection Manager
 **Course 20973 | Michal Brasal**
+**Platform: SUMO + TraCI**
 
 ---
 
-## Phase 1 — Before Moving to Ubuntu/Windows (macOS)
-> Everything in this phase runs fully on macOS using CarlaSimMock. No CARLA server needed.
+## Why SUMO + TraCI
+
+SUMO (Simulation of Urban MObility) is a purpose-built, open-source microscopic traffic simulator. TraCI (Traffic Control Interface) is its Python API for real-time control.
+
+| Concern | SUMO + TraCI |
+|---|---|
+| macOS support | ✅ `brew install sumo` — done in 1 hour |
+| Setup time | ~1 hour |
+| Simulation speed | Up to 100× faster than real-time |
+| Purpose-fit | Traffic flow research — exactly our use case |
+| Python API | `traci` (pip-installable, cross-platform) |
+| Baseline support | Native TraCI traffic light control API |
+| Academic acceptance | Yes — SUMO is the standard tool in traffic research |
+| Implementation complexity | Low (2D microscopic traffic only) |
+| Reproducibility | Easy (runs on any laptop, no GPU) |
+
+**Verdict:** For a traffic flow KPI study comparing AIM vs. fixed-signal timing, SUMO is the better-fit tool. It is purpose-built for this class of research, runs on macOS natively, and requires no dedicated Ubuntu/GPU machine.
+
+---
+
+## Phase 1 — Core Logic (macOS, no simulator required) ✅ COMPLETE
+> Everything in this phase runs fully on macOS using `CarlaSimMock`. No simulator server needed.
 
 ---
 
 ### 1.1 Complete the Instructor Approval Loop
-- [X] Send the project proposal email to Lior Kaster
+- [x] Send the project proposal email to Lior Kaster
 - [x] Schedule and attend the topic approval meeting
 - [ ] Set up Kanban board in Trello once approved (course requirement)
 - [x] Register for a mid-semester design review slot
 - [x] Initialize Git repository
+
 ---
 
-### 1.2 Finish Core Logic (No CARLA Required) ✅ COMPLETE
+### 1.2 Finish Core Logic (Simulator-Independent) ✅ COMPLETE
 
-These components have no CARLA dependency and can be fully built and tested now.
+These components have no simulator dependency and are fully built and tested.
 
 - [x] **IntersectionNetwork** — fully implemented with Dijkstra routing, handoff protocol, diagnostics
   - [x] `IntersectionNetwork` — graph of `IntersectionManager` instances, vehicle registration, handoff
-  - [x] `NetworkTopologyLoader` — strategy pattern: `MockTopologyLoader` (4-intersection ring) + `CarlaTopologyLoader` stub
+  - [x] `NetworkTopologyLoader` — strategy pattern: `MockTopologyLoader` (4-intersection ring) + simulator-specific loader stub
   - [x] `Router` — Dijkstra pathfinding, nearest-intersection lookup, ETA estimation
   - [x] `Topology` — directed graph with dual adjacency lists
   - [x] `IntersectionNetworkFactory` — builds full network from config in 3 steps
@@ -50,9 +72,9 @@ These components have no CARLA dependency and can be fully built and tested now.
 
 ---
 
-### 1.3 Expand Test Coverage
+### 1.3 Test Coverage ⚠️ PARTIAL
 
-Aim for ≥ 80% coverage on all non-CARLA code before touching the simulator.
+Aim for ≥ 80% coverage on all non-simulator code before starting SUMO integration.
 **Current: 111 tests, all passing.**
 
 | Test file | Status | What it covers |
@@ -69,6 +91,8 @@ Aim for ≥ 80% coverage on all non-CARLA code before touching the simulator.
 | `test_intersection_manager.py` | ✅ DONE | request handling, tile reservation, expiry, race conditions |
 | `test_reservation_table.py` | ✅ DONE | reservation CRUD, conflict queries |
 | `test_vehicle_spawner.py` | ✅ DONE (20 tests) | Poisson timing, round-robin, reset, reproducibility |
+
+**Recommendation:** write the 4 missing test files before starting SUMO work (2.10 below). They exercise pure-Python logic and require no simulator.
 
 Run coverage report:
 ```bash
@@ -90,124 +114,332 @@ The design review is a simulated professional design review meeting. Prepare:
 - [x] **Preliminary demo** — `python main.py --mock` runs full mock simulation loop
 - [x] **Timeline** — Phase 2 milestones defined below
 
----
-
-### 1.5 Set Up the Ubuntu/Windows Machine
-
-Do this in parallel with 1.2-1.4 so you're not blocked when you switch.
-
-- [ ] Install Ubuntu 20.04 / 22.04 (or Windows 10/11)
-- [ ] Download CARLA 0.9.15 from [carla.org/get-started](https://carla.org/get-started)
-- [ ] Install CARLA Python package: `pip install carla==0.9.15`
-- [ ] Smoke test: run `./CarlaUE4.sh` and connect with the official `manual_control.py` example
-- [ ] Clone your project repo onto the Ubuntu/Windows machine
-- [ ] Run `pytest` — all 21 tests should pass immediately (no CARLA needed)
-- [ ] Run `python main.py --mock` — should print ready message without errors
+> Note: the design review (`design_review.pptx`, `SPEAKER_NOTES.md`) was presented while the project was still scoped around CARLA. That material is left as a historical record of the presentation; this plan and `ARCHITECTURE.md` reflect the subsequent, approved switch to SUMO.
 
 ---
 
-## Phase 2 — After Moving to Ubuntu/Windows
-> CARLA server available. Fill in the TODOs and wire up the live simulation.
+## What Stays the Same (zero rework from the platform switch)
+
+All of the macOS work done in Phase 1 is fully reusable — none of it has a CARLA or SUMO dependency:
+
+- ✅ Protocol layer: `ReservationRequest`, `ReservationGrant`, `ReservationDeny`, `ReservationCancel`
+- ✅ State layer: `TileGrid`, `ReservationTable`, `VehicleState`, `TrafficVolumeConfig`
+- ✅ Agent (Intersection): `IntersectionManager`, `ConflictDetector`, `FIFOPolicy`, `ISchedulingPolicy`
+- ✅ Analytics: `DataCollector`, `MetricsAggregator`, `ScenarioRunner`, `ResultsExporter`
+- ✅ Baseline: `WebsterBaseline`
+- ✅ Network layer: `IntersectionNetwork`, `Router`, `Topology`, `IntersectionNetworkFactory`
+- ✅ All 111 unit tests
 
 ---
 
-### 2.1 Implement CarlaAdapter (Week 1 on Ubuntu/Windows) ❌ NOT STARTED
+## Component Migration Summary
 
-Fill in every `raise NotImplementedError` in `carla_adapter.py` (5 stubs remaining):
+| Component | Current (CarlaSimMock-era naming) | Target (SUMO) | Effort |
+|---|---|---|---|
+| `ICarlaInterface` | Abstract interface | Rename → `ISimInterface` (same contract) | ~30 min |
+| `CarlaAdapter` | Never implemented (stubs) | `SumoAdapter` — TraCI calls | 2–3 days |
+| `CarlaSimMock` | In-memory stub | Keep as-is (still used for unit tests) | 0 |
+| `CarlaTopologyLoader` | Stub, never implemented | `SumoNetworkLoader` — parse `.net.xml` | 1–2 days |
+| `TrajectoryPlanner` | Geometric approximation | SUMO edge/lane mapping to tile IDs | 1–2 days |
+| `VehicleAgent` FSM stubs | 5 `# TODO` stubs | TraCI vehicle queries | 2–3 days |
+| `VehicleSpawner` (live) | Not implemented | `traci.vehicle.add()` with route | 1 day |
+| Network definition | Not built | Custom `.net.xml` 4-intersection ring | 1–2 days |
+
+**Total new implementation work: ~8–13 days.**
+
+---
+
+## Phase 2 — SUMO Integration (macOS, starts now)
+
+> Everything below runs on macOS. No Ubuntu machine or GPU needed.
+
+---
+
+### 2.0 Install SUMO (Day 1 — ~1 hour) ❌ NOT STARTED
+
+```bash
+brew install sumo
+pip install traci sumolib
+```
+
+Smoke test:
+```bash
+sumo --version
+python -c "import traci; print('TraCI OK')"
+```
+
+SUMO provides:
+- `sumo` / `sumo-gui` — simulation executables
+- `netedit` — GUI network editor
+- `traci` — Python control interface (same process or socket)
+- `sumolib` — Python library for reading `.net.xml` and `.rou.xml` files
+
+---
+
+### 2.1 Build the Intersection Network Definition (Days 1–2) ❌ NOT STARTED
+
+Create a 4-intersection ring network in SUMO's `.net.xml` format using `netedit` or `netgenerate`.
+
+**Network spec:**
 
 ```
-spawn_vehicle()       → blueprint lookup + world.spawn_actor()
-destroy_vehicle()     → actor.destroy()
-set_speed()           → apply_control() with throttle/brake PID or target velocity
-set_waypoint()        → CARLA navigation target
-get_vehicle_state()   → actor.get_transform() + actor.get_velocity()
-tick()                → world.tick() (already stubbed)
+      INT_NORTH
+         |
+INT_WEST — + — INT_EAST
+         |
+      INT_SOUTH
 ```
 
-Test strategy: after each method, verify it works with a simple standalone script
-before integrating with agents. Keep the existing unit tests passing throughout.
+Each intersection: 4-way, 2-lane roads, speed limit 50 km/h.
+Each inter-intersection road segment: 200m.
+
+Files to create:
+```
+sumo/
+  network.net.xml      — road geometry, junctions, lanes
+  routes.rou.xml       — vehicle type definitions
+  simulation.sumocfg   — SUMO config file pointing to above
+```
+
+**Using netgenerate** (fastest, no GUI needed):
+```bash
+netgenerate --grid --grid.number 2 --grid.length 200 \
+            --output-file sumo/network.net.xml
+```
+
+Then edit junction IDs in `netedit` to match `INT_NORTH`, `INT_SOUTH`, etc.
 
 ---
 
-### 2.2 Implement TrajectoryPlanner with CARLA Waypoints (Week 1-2) ❌ NOT STARTED
+### 2.2 Implement `SumoAdapter` (Days 2–4) ❌ NOT STARTED
 
-Replace `_estimate_tiles()` geometric approximation with real CARLA waypoint tracing:
+`SumoAdapter` is the concrete implementation of `ISimInterface` (renamed from `ICarlaInterface`) using TraCI.
 
 ```python
-# Get the path through the intersection
-waypoints = world.get_map().get_waypoint(vehicle_location)
-path = waypoints.next_until_lane_end(step_distance=0.5)
+# src/carla_interface/sumo_adapter.py
+import traci
 
-# Map each waypoint to a tile_id in TileGrid
-for wp in path:
-    row = int((wp.transform.location.y - intersection_origin.y) / tile_size)
-    col = int((wp.transform.location.x - intersection_origin.x) / tile_size)
-    tile_id = tile_grid.tile_id(row, col)
+class SumoAdapter(ISimInterface):
+
+    def connect(self, config_path: str) -> None:
+        traci.start(["sumo", "-c", config_path])
+
+    def disconnect(self) -> None:
+        traci.close()
+
+    def spawn_vehicle(self, vehicle_id: str, route_id: str, depart: float) -> str:
+        traci.vehicle.add(vehicle_id, route_id, depart=depart, typeID="DEFAULT_VEHTYPE")
+        return vehicle_id
+
+    def destroy_vehicle(self, vehicle_id: str) -> None:
+        traci.vehicle.remove(vehicle_id)
+
+    def set_speed(self, vehicle_id: str, speed: float) -> None:
+        traci.vehicle.setSpeed(vehicle_id, speed)
+
+    def get_vehicle_state(self, vehicle_id: str) -> VehicleState:
+        pos = traci.vehicle.getPosition(vehicle_id)
+        speed = traci.vehicle.getSpeed(vehicle_id)
+        angle = traci.vehicle.getAngle(vehicle_id)
+        road_id = traci.vehicle.getRoadID(vehicle_id)
+        return VehicleState(vehicle_id, x=pos[0], y=pos[1],
+                            speed=speed, heading=angle, road_id=road_id)
+
+    def get_all_vehicle_states(self) -> dict[str, VehicleState]:
+        return {vid: self.get_vehicle_state(vid)
+                for vid in traci.vehicle.getIDList()}
+
+    def get_simulation_time(self) -> float:
+        return traci.simulation.getTime()
+
+    def tick(self) -> None:
+        traci.simulationStep()
 ```
 
-Also implement `arrival_timestep()` using actual distance from CARLA's map.
-Add a safety buffer: inflate the vehicle bounding box by 0.3m on each side.
+**Key TraCI calls used:**
+
+| What | TraCI call |
+|---|---|
+| Add vehicle | `traci.vehicle.add(id, route, depart)` |
+| Remove vehicle | `traci.vehicle.remove(id)` |
+| Set speed | `traci.vehicle.setSpeed(id, speed)` |
+| Get position | `traci.vehicle.getPosition(id)` → (x, y) metres |
+| Get speed | `traci.vehicle.getSpeed(id)` → m/s |
+| Get road | `traci.vehicle.getRoadID(id)` → edge ID string |
+| Approaching junction | `traci.vehicle.getNextTLS(id)` → list of (tls_id, ..., dist) |
+| Advance simulation | `traci.simulationStep()` |
+| Get sim time | `traci.simulation.getTime()` → float seconds |
+
+**Rename `ICarlaInterface` → `ISimInterface`.** Update `CarlaSimMock` to implement `ISimInterface` — no logic changes needed.
 
 ---
 
-### 2.3 Wire Up VehicleAgent Tick Loop (Week 2) ❌ NOT STARTED
+### 2.3 Implement `SumoNetworkLoader` (Days 3–4) ❌ NOT STARTED
 
-Implement the five `# TODO` stubs in `vehicle_agent.py`:
+Reads SUMO's `.net.xml` to build the intersection topology.
 
-- `_handle_idle()` — detect intersection within `APPROACH_DISTANCE_M` using CARLA waypoints
-- `_follow_grant()` — index into `speed_profile` by ticks elapsed since grant timestamp
-- `_handle_denial()` — retry request when `earliest_retry_time` is reached
-- `_check_late_arrival()` — compare actual position to planned arrival; cancel + re-request if delta > threshold
-- `_check_cleared()` — detect when vehicle's waypoint exits the intersection bounding box; call `manager.on_vehicle_cleared()`
+```python
+import sumolib
 
-**Test approach:** Run a single vehicle in CARLA Town05 toward a single managed intersection. Verify the full request → grant → traverse → clear cycle completes without errors before scaling up.
+class SumoNetworkLoader:
+    def load(self, net_file: str) -> Topology:
+        net = sumolib.net.readNet(net_file)
+        topology = Topology()
 
----
+        junctions = [n for n in net.getNodes()
+                     if n.getType() == "priority"
+                     and len(n.getIncoming()) >= 3]
 
-### 2.4 Single-Intersection Integration Test (Week 2-3) ❌ NOT STARTED
+        for j in junctions:
+            x, y = j.getCoord()
+            topology.add_node(j.getID(), x=x, y=y)
 
-Before wiring up the network:
+        for j in junctions:
+            for edge in j.getOutgoing():
+                dest = edge.getToNode()
+                if dest in junctions:
+                    length = edge.getLength()
+                    topology.add_edge(j.getID(), dest.getID(),
+                                      weight=length / 13.9)  # seconds at 50 km/h
 
-1. Spawn one `IntersectionManager` at Town05's central 4-way intersection
-2. Spawn 5 vehicles approaching from different lanes
-3. Verify no collisions occur inside the intersection
-4. Verify `DataCollector` records grants, wait times, and throughput correctly
-5. Print a `MetricsAggregator` summary to confirm the data pipeline works end-to-end
+        return topology
+```
 
-This is your first real validation that the protocol works in a live environment.
-
----
-
-### 2.5 Multi-Intersection Network (Week 3) ❌ NOT STARTED
-
-- Implement `NetworkTopologyLoader` using CARLA's waypoint graph to identify all 4-way intersections in Town05
-- Initialise one `IntersectionManager` per intersection
-- Wire vehicles to query the correct manager based on their upcoming waypoint
-- Test with 20+ vehicles and verify the network handles handoffs correctly (vehicle exits one intersection and is tracked by the next)
+**Update `make_topology_loader()`** in `network/topology_loader.py` to accept `"sumo"` as a source type.
 
 ---
 
-### 2.6 Baseline Implementation (Week 3-4) ⚠️ PARTIAL (mock-mode only)
+### 2.4 Implement `TrajectoryPlanner` with SUMO Lanes (Days 4–5) ❌ NOT STARTED
 
-Implement the fixed-signal timing baseline:
+Replace the geometric approximation `_estimate_tiles()` with SUMO lane/edge data.
 
-- [x] Fixed cycle controller using Webster's formula — `WebsterBaseline` is done
-- [x] Runs through the same `ScenarioRunner`, results exported to CSV
-- [ ] Run in live CARLA environment (Town05) with real traffic density levels
-- [ ] Store and compare results against live AIM runs
+```python
+def plan(self, vehicle_id: str, adapter: ISimInterface,
+         tile_grid: TileGrid, arrival_time: float) -> list[TileTimePair]:
+
+    # Current state
+    state = adapter.get_vehicle_state(vehicle_id)
+    speed = state.speed or self._config.default_speed
+
+    # Get SUMO internal route through intersection junction
+    # The junction internal edges are named ":junction_id_0_0" etc.
+    route = traci.vehicle.getRoute(vehicle_id)
+    junction_edges = [e for e in route if e.startswith(":")]
+
+    pairs = []
+    t = arrival_time
+    dt = self._config.timestep
+
+    for edge_id in junction_edges:
+        shape = traci.lane.getShape(edge_id + "_0")  # lane 0 coordinates
+        for x, y in shape:
+            # Inflate vehicle bounding box by 0.3m safety buffer
+            for dx in (-0.3, 0, 0.3):
+                for dy in (-0.3, 0, 0.3):
+                    tid = tile_grid.tile_id_from_xy(x + dx, y + dy)
+                    if tid is not None:
+                        pairs.append(TileTimePair(tile_id=tid, timestep=round(t, 3)))
+        t += dt
+
+    return sorted(set(pairs), key=lambda p: p.timestep)
+```
 
 ---
 
-### 2.7 VehicleSpawner — CARLA Integration (Week 4) ❌ NOT STARTED
+### 2.5 Implement `VehicleAgent` FSM Stubs (Days 5–7) ❌ NOT STARTED
 
-- Connect `VehicleSpawner` to `CarlaAdapter.spawn_vehicle()`
-- Use `TrafficVolumeConfig` to set spawn rates per scenario density
-- Randomise spawn points around the map boundary
-- Assign each spawned vehicle a `VehicleAgent` and register it with the simulation loop
+Five TODO stubs in `vehicle_agent.py`, all implementable via TraCI through `ISimInterface`.
+
+#### `_handle_idle()` — detect approaching intersection
+```python
+def _handle_idle(self, state: VehicleState, sim_time: float) -> None:
+    tls_list = traci.vehicle.getNextTLS(self._vehicle_id)
+    if not tls_list:
+        return
+    tls_id, _, dist, _ = tls_list[0]
+    if dist < self._config.approach_distance_m:
+        self._target_manager_id = self._resolve_manager(tls_id)
+        trajectory = self._planner.plan(...)
+        self._send_request(trajectory, sim_time)
+        self._state = AgentState.REQUESTING
+```
+
+#### `_follow_grant()` — execute speed profile
+```python
+def _follow_grant(self, sim_time: float) -> None:
+    elapsed_ticks = int((sim_time - self._grant.confirmed_arrival_time)
+                        / self._config.timestep)
+    if 0 <= elapsed_ticks < len(self._grant.speed_profile):
+        target = self._grant.speed_profile[elapsed_ticks]
+        self._adapter.set_speed(self._vehicle_id, target)
+```
+
+#### `_handle_denial()` — decelerate and retry
+```python
+def _handle_denial(self, sim_time: float) -> None:
+    if sim_time >= self._deny.earliest_retry_time:
+        self._state = AgentState.IDLE  # triggers re-request next tick
+    else:
+        # Decelerate proportionally to time remaining
+        self._adapter.set_speed(self._vehicle_id,
+                                max(0.0, self._current_speed - 1.0))
+```
+
+#### `_check_late_arrival()` — cancel if trajectory drifted
+```python
+def _check_late_arrival(self, state: VehicleState, sim_time: float) -> None:
+    projected = self._grant.confirmed_arrival_time
+    delta = abs(sim_time - projected)
+    if delta > self._config.late_arrival_threshold_s:
+        self._send_cancel()
+        self._state = AgentState.IDLE
+```
+
+#### `_check_cleared()` — detect when vehicle exits junction
+```python
+def _check_cleared(self, state: VehicleState) -> None:
+    # SUMO internal edges start with ":"
+    # Once the vehicle is on a non-internal edge, it has cleared
+    if not state.road_id.startswith(":"):
+        self._manager.on_vehicle_cleared(self._vehicle_id)
+        self._state = AgentState.IDLE
+```
 
 ---
 
-### 2.8 Full Scenario Runs & KPI Collection (Week 5-6) ❌ NOT STARTED
+### 2.6 Wire `VehicleSpawner` to TraCI (Days 7–8) ❌ NOT STARTED
+
+```python
+def _do_spawn(self, adapter: ISimInterface, config: SpawnConfig,
+              sim_time: float) -> str:
+    vehicle_id = f"veh_{self._counter}"
+    self._counter += 1
+    route_id = config.route_id       # defined in routes.rou.xml
+    adapter.spawn_vehicle(vehicle_id, route_id, depart=sim_time)
+    return vehicle_id
+```
+
+Define 8 routes in `sumo/routes.rou.xml` (N→S, N→E, N→W, S→N, etc.) matching the ring topology.
+
+---
+
+### 2.7 Single-Intersection Integration Test (Days 8–9) ❌ NOT STARTED
+
+Before scaling to the full network:
+
+1. Spawn one `IntersectionManager` at junction `INT_NORTH`
+2. Spawn 5 vehicles approaching from different directions
+3. Run `traci.simulationStep()` loop for 120 simulated seconds
+4. Verify no vehicle occupies the same tile at the same timestep
+5. Verify `DataCollector` records grants, wait times, and throughput
+
+```bash
+python main.py --sumo --density light --single-intersection
+```
+
+---
+
+### 2.8 Full Scenario Runs & KPI Collection (Days 10–12) ❌ NOT STARTED
 
 Run the complete experiment grid:
 
@@ -217,42 +449,72 @@ Run the complete experiment grid:
 | Moderate (500 veh/hr) | AIM (FIFO) | 5 min |
 | Heavy (900 veh/hr) | AIM (FIFO) | 5 min |
 | Saturated (1200 veh/hr) | AIM (FIFO) | 5 min |
-| Light → Saturated | Baseline (fixed-signal) | 5 min each |
+| Light → Saturated | Baseline (WebsterBaseline) | 5 min each |
 
-Collect for each run:
+SUMO advantage: each 5-minute scenario runs in **under 10 seconds** wall-clock time (100× speed factor). The entire experiment grid completes in ~2 minutes.
+
+```bash
+python main.py --all          # AIM across all densities + baseline
+```
+
+Collect per run:
 - Mean and P95 wait time
 - Vehicles/minute throughput
 - Denial rate
-- Zero-collision verification
-
-Export all results to CSV and generate comparison plots with matplotlib.
+- Zero-collision verification (via `ReservationTable` — no tile overlap)
 
 ---
 
-### 2.9 Analysis & Insights (Week 6-7) ❌ NOT STARTED
+### 2.9 Analysis & Insights (Days 12–14) ❌ NOT STARTED
 
-This is the part you'll enjoy — you love data analysis. Key questions to answer:
+Add matplotlib plots to `MetricsAggregator` (currently deferred):
 
+```python
+def plot_wait_times(self, aim: ScenarioMetrics, baseline: ScenarioMetrics) -> None: ...
+def plot_throughput(self, aim: ScenarioMetrics, baseline: ScenarioMetrics) -> None: ...
+def plot_denial_rate(self, aim: ScenarioMetrics) -> None: ...
+```
+
+Output to `results/`:
+```
+results/
+  aim_results.csv
+  baseline_results.csv
+  wait_time_comparison.png
+  throughput_comparison.png
+  denial_rate_by_density.png
+```
+
+Key analysis questions:
 - At what traffic density does AIM outperform fixed-signal timing most significantly?
 - At what density does the denial rate spike? (indicates saturation point of the protocol)
 - What is the throughput improvement at peak hour (17:00 → 1050 veh/hr from the CSV)?
 - Does the mean wait time scale linearly or sub-linearly with traffic density under AIM?
 
-Produce a final `results/` folder with:
-- `aim_results.csv`, `baseline_results.csv`
-- `wait_time_comparison.png`
-- `throughput_comparison.png`
-- `denial_rate_by_density.png`
+---
+
+### 2.10 Write the 4 Missing Unit Tests (can be done any time) ❌ NOT STARTED
+
+These are pure-Python and require no simulator:
+
+```
+tests/test_tile_grid.py
+tests/test_traffic_volume_config.py
+tests/test_metrics_aggregator.py
+tests/test_vehicle_agent.py
+```
+
+Target: bring total test count to ~150 and coverage to ≥ 85%.
 
 ---
 
-### 2.10 Final Submission — August 31
+### 2.11 Final Submission — August 31
 
-- [ ] **Design document** — architecture, components, scenarios, KPIs, alternatives analysis
-- [ ] **README** — how to install, configure, and run (both mock and live CARLA modes)
-- [ ] **Code** — clean, documented, SOLID-compliant
+- [ ] **Design document** — update `ARCHITECTURE.md` with final component map
+- [ ] **README** — install, configure, run (`python main.py --all`)
+- [ ] **Code** — clean, SOLID-compliant, all tests passing
 - [ ] **Results folder** — all KPI plots and CSVs
-- [ ] **Schedule 15-30 min presentation** with Lior Kaster
+- [ ] **Schedule 15–30 min presentation** with Lior Kaster
 
 ---
 
@@ -262,31 +524,35 @@ Produce a final `results/` folder with:
 May               ✅  Email sent, approval meeting, Git repo initialized
 May - June        ✅  Phase 1.2 core logic complete, 111 tests passing
 Mid-semester      ✅  Design review done (design_review.pptx + SPEAKER_NOTES.md)
-Now (July 2026)   ⚠️  Phase 1.5 (Ubuntu/CARLA setup) still pending — BLOCKER for Phase 2
-July - August     →   Phase 2.1 - 2.6 (CarlaAdapter → baseline in CARLA) — START ASAP
-August            →   Phase 2.7 - 2.9 (full runs, analysis, plots)
-August 31         →   Final submission deadline
+July 6            ✅  Approval received to switch platform to SUMO + TraCI
+July (now)        →  Install SUMO, build network definition (2.0–2.1)
+July              →  SumoAdapter + SumoNetworkLoader (2.2–2.3)
+July              →  TrajectoryPlanner + VehicleAgent FSM (2.4–2.5)
+July              →  VehicleSpawner + single-intersection test (2.6–2.7)
+July - August     →  Full scenario runs + analysis + plots (2.8–2.9)
+August            →  Missing unit tests + cleanup (2.10)
+August            →  Buffer, documentation, final write-up
+August 31         →  Final submission deadline
 ```
-
-**⚠️ Current blocker:** Ubuntu/Windows machine with CARLA not yet set up (Phase 1.5).
-All Phase 2 work is blocked until CARLA is running. Set this up immediately to stay on track.
 
 ---
 
-## What Can Be Done on macOS vs. What Needs Ubuntu/Windows
+## What Can Be Done on macOS
 
-| Task | macOS | Ubuntu/Windows |
-|---|---|---|
-| Protocol layer (all 4 message types) | ✅ | ✅ |
-| ReservationTable + ConflictDetector | ✅ | ✅ |
-| FIFOPolicy + IntersectionManager | ✅ | ✅ |
-| All 21 unit tests | ✅ | ✅ |
-| IntersectionNetwork logic | ✅ | ✅ |
-| ScenarioRunner skeleton | ✅ | ✅ |
-| MetricsAggregator + plots | ✅ | ✅ |
-| Design review preparation | ✅ | ✅ |
-| CarlaAdapter (live API) | ❌ | ✅ |
-| TrajectoryPlanner (CARLA waypoints) | ❌ | ✅ |
-| VehicleAgent tick loop (full) | ❌ | ✅ |
-| VehicleSpawner (live) | ❌ | ✅ |
-| Full scenario runs + KPI collection | ❌ | ✅ |
+| Task | macOS + SUMO |
+|---|---|
+| Protocol layer (all 4 message types) | ✅ |
+| ReservationTable + ConflictDetector | ✅ |
+| FIFOPolicy + IntersectionManager | ✅ |
+| All 111 unit tests | ✅ |
+| IntersectionNetwork logic | ✅ |
+| ScenarioRunner skeleton | ✅ |
+| MetricsAggregator + plots | ✅ |
+| Design review preparation | ✅ |
+| SumoAdapter (live TraCI API) | ✅ |
+| TrajectoryPlanner (SUMO lanes) | ✅ |
+| VehicleAgent tick loop (full) | ✅ |
+| VehicleSpawner (live) | ✅ |
+| Full scenario runs + KPI collection | ✅ |
+
+No Ubuntu/Windows machine or GPU is required at any stage of this plan.
