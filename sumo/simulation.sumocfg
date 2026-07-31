@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SUMO configuration for the AIM experiment runs.
+
+  step-length 0.05 gives 20 steps per second, matching the tick_rate the
+  ScenarioRunner and TrajectoryPlanner assume.
+
+  No <time><end> is set: the run length is controlled by ScenarioRunner, which
+  calls traci.simulationStep() exactly scenario_duration_s * tick_rate times.
+
+  collision.action warn (rather than the default teleport) keeps a conflicting
+  vehicle in place instead of silently removing it, so a protocol failure shows
+  up in the KPIs rather than disappearing from them.
+-->
+<configuration>
+    <input>
+        <net-file value="network.net.xml"/>
+        <route-files value="routes.rou.xml"/>
+    </input>
+
+    <time>
+        <begin value="0"/>
+        <step-length value="0.05"/>
+    </time>
+
+    <processing>
+        <collision.action value="warn"/>
+        <collision.check-junctions value="true"/>
+        <time-to-teleport value="-1"/>
+    </processing>
+
+    <!--
+      Warnings stay on: a collision inside a junction is the failure mode the
+      reservation protocol exists to prevent, and SUMO reports it as a warning.
+      Silencing them would hide the one result that invalidates a run.
+    -->
+    <report>
+        <no-step-log value="true"/>
+        <no-warnings value="false"/>
+        <duration-log.statistics value="false"/>
+    </report>
+</configuration>

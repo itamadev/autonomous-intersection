@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Node definitions for the 4-intersection ring.
+
+  The four managed junctions sit at exactly the coordinates the rest of the
+  system already assumes (MockTopologyLoader.DEFAULT_TOPOLOGY and
+  VehicleSpawner.DEFAULT_SPAWN_CONFIGS), so a SUMO run and a mock run place
+  vehicles in the same world:
+
+        (0,150)            (100,150)
+          N4                  N3
+          |                   |
+  (-50,100) W4 = INT_04 === INT_03 = E3 (150,100)
+                    |         |
+  (-50,0)   W1 = INT_01 === INT_02 = E2 (150,0)
+          |                   |
+          S1                  S2
+        (0,-50)            (100,-50)
+
+  Junction type "priority" keeps SUMO's own right-of-way model in the network,
+  but SumoAdapter clears the right-of-way bit of each vehicle's speed mode, so
+  the AIM protocol — not SUMO — decides who enters. Keeping the type here means
+  the baseline runs (which do not clear that bit) still behave like a normal
+  priority junction.
+-->
+<nodes>
+    <!-- Managed intersections -->
+    <node id="INT_01" x="0.0"   y="0.0"   type="priority"/>
+    <node id="INT_02" x="100.0" y="0.0"   type="priority"/>
+    <node id="INT_03" x="100.0" y="100.0" type="priority"/>
+    <node id="INT_04" x="0.0"   y="100.0" type="priority"/>
+
+    <!-- Outer approach / exit stubs, one per spawn direction -->
+    <node id="W1" x="-50.0" y="0.0"   type="priority"/>
+    <node id="E2" x="150.0" y="0.0"   type="priority"/>
+    <node id="W4" x="-50.0" y="100.0" type="priority"/>
+    <node id="E3" x="150.0" y="100.0" type="priority"/>
+    <node id="S1" x="0.0"   y="-50.0" type="priority"/>
+    <node id="N4" x="0.0"   y="150.0" type="priority"/>
+    <node id="S2" x="100.0" y="-50.0" type="priority"/>
+    <node id="N3" x="100.0" y="150.0" type="priority"/>
+</nodes>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Vehicle type and the 8 approach routes.
+
+  Route ids are "approach_0" .. "approach_7" and are indexed positionally:
+  SumoAdapter turns the spawn_point_index it receives from VehicleSpawner into
+  "approach_<index>". The order matches VehicleSpawner.DEFAULT_SPAWN_CONFIGS
+  exactly, so index N spawns from the same direction in SUMO as it does in the
+  mock, and both runs cross the same pair of intersections.
+
+  No vehicles are declared here: every vehicle is injected at runtime through
+  TraCI, because arrival timing comes from the Poisson process in
+  VehicleSpawner rather than from a static demand file.
+-->
+<routes>
+    <!--
+      accel/decel are the values the SpeedController assumes when it ramps a
+      vehicle down on denial; maxSpeed 13.9 m/s is the 50 km/h network limit.
+    -->
+    <vType id="aim_vehicle" accel="2.6" decel="4.5" sigma="0.0"
+           length="4.5" width="2.0" minGap="2.5" maxSpeed="13.9"
+           carFollowModel="Krauss"/>
+
+    <!-- index 0: west -> east along the southern side  (INT_01 then INT_02) -->
+    <route id="approach_0" edges="W1_INT_01 INT_01_INT_02 INT_02_E2"/>
+    <!-- index 1: east -> west along the southern side  (INT_02 then INT_01) -->
+    <route id="approach_1" edges="E2_INT_02 INT_02_INT_01 INT_01_W1"/>
+    <!-- index 2: east -> west along the northern side  (INT_03 then INT_04) -->
+    <route id="approach_2" edges="E3_INT_03 INT_03_INT_04 INT_04_W4"/>
+    <!-- index 3: west -> east along the northern side  (INT_04 then INT_03) -->
+    <route id="approach_3" edges="W4_INT_04 INT_04_INT_03 INT_03_E3"/>
+    <!-- index 4: south -> north along the western side (INT_01 then INT_04) -->
+    <route id="approach_4" edges="S1_INT_01 INT_01_INT_04 INT_04_N4"/>
+    <!-- index 5: north -> south along the western side (INT_04 then INT_01) -->
+    <route id="approach_5" edges="N4_INT_04 INT_04_INT_01 INT_01_S1"/>
+    <!-- index 6: south -> north along the eastern side (INT_02 then INT_03) -->
+    <route id="approach_6" edges="S2_INT_02 INT_02_INT_03 INT_03_N3"/>
+    <!-- index 7: north -> south along the eastern side (INT_03 then INT_02) -->
+    <route id="approach_7" edges="N3_INT_03 INT_03_INT_02 INT_02_S2"/>
+</routes>

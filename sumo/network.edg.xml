@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Edge definitions for the 4-intersection ring.
+
+  Every road is one-way with 2 lanes; each physical street is modelled as a
+  pair of opposing edges. Edge ids follow "<from>_<to>" so a route reads as a
+  literal sequence of nodes and the SumoNetworkLoader can map an edge back to
+  its junction without a lookup table.
+
+  speed 13.9 m/s = 50 km/h, matching the ring's speed_limit assumption.
+-->
+<edges>
+    <!-- Ring: southern side, INT_01 <-> INT_02 -->
+    <edge id="INT_01_INT_02" from="INT_01" to="INT_02" numLanes="2" speed="13.9"/>
+    <edge id="INT_02_INT_01" from="INT_02" to="INT_01" numLanes="2" speed="13.9"/>
+
+    <!-- Ring: eastern side, INT_02 <-> INT_03 -->
+    <edge id="INT_02_INT_03" from="INT_02" to="INT_03" numLanes="2" speed="13.9"/>
+    <edge id="INT_03_INT_02" from="INT_03" to="INT_02" numLanes="2" speed="13.9"/>
+
+    <!-- Ring: northern side, INT_03 <-> INT_04 -->
+    <edge id="INT_03_INT_04" from="INT_03" to="INT_04" numLanes="2" speed="13.9"/>
+    <edge id="INT_04_INT_03" from="INT_04" to="INT_03" numLanes="2" speed="13.9"/>
+
+    <!-- Ring: western side, INT_04 <-> INT_01 -->
+    <edge id="INT_04_INT_01" from="INT_04" to="INT_01" numLanes="2" speed="13.9"/>
+    <edge id="INT_01_INT_04" from="INT_01" to="INT_04" numLanes="2" speed="13.9"/>
+
+    <!-- Approach stubs into the ring -->
+    <edge id="W1_INT_01" from="W1" to="INT_01" numLanes="2" speed="13.9"/>
+    <edge id="E2_INT_02" from="E2" to="INT_02" numLanes="2" speed="13.9"/>
+    <edge id="W4_INT_04" from="W4" to="INT_04" numLanes="2" speed="13.9"/>
+    <edge id="E3_INT_03" from="E3" to="INT_03" numLanes="2" speed="13.9"/>
+    <edge id="S1_INT_01" from="S1" to="INT_01" numLanes="2" speed="13.9"/>
+    <edge id="N4_INT_04" from="N4" to="INT_04" numLanes="2" speed="13.9"/>
+    <edge id="S2_INT_02" from="S2" to="INT_02" numLanes="2" speed="13.9"/>
+    <edge id="N3_INT_03" from="N3" to="INT_03" numLanes="2" speed="13.9"/>
+
+    <!-- Exit stubs out of the ring -->
+    <edge id="INT_01_W1" from="INT_01" to="W1" numLanes="2" speed="13.9"/>
+    <edge id="INT_02_E2" from="INT_02" to="E2" numLanes="2" speed="13.9"/>
+    <edge id="INT_04_W4" from="INT_04" to="W4" numLanes="2" speed="13.9"/>
+    <edge id="INT_03_E3" from="INT_03" to="E3" numLanes="2" speed="13.9"/>
+    <edge id="INT_01_S1" from="INT_01" to="S1" numLanes="2" speed="13.9"/>
+    <edge id="INT_04_N4" from="INT_04" to="N4" numLanes="2" speed="13.9"/>
+    <edge id="INT_02_S2" from="INT_02" to="S2" numLanes="2" speed="13.9"/>
+    <edge id="INT_03_N3" from="INT_03" to="N3" numLanes="2" speed="13.9"/>
+</edges>
