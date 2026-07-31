@@ -8,7 +8,7 @@ class IntersectionNode:
     """
     One physical intersection in the road network.
 
-    world_x, world_y: CARLA world coordinates of the intersection centre (metres).
+    world_x, world_y: world coordinates of the intersection centre (metres).
     intersection_id: unique string matching IntersectionManager.intersection_id.
     lane_count: number of arms (4 for Town05 4-way intersections).
     """

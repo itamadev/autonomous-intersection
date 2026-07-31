@@ -26,7 +26,7 @@ class IntersectionNetworkFactory:
     @staticmethod
     def build(
         policy_factory: Optional[Callable[[], ISchedulingPolicy]] = None,
-        carla_world: Optional[Any] = None,
+        net_file: Optional[str] = None,
         network_config: Optional[Dict[str, Any]] = None,
     ) -> IntersectionNetwork:
         """
@@ -35,7 +35,8 @@ class IntersectionNetworkFactory:
         Args:
             policy_factory: Callable that returns an ISchedulingPolicy instance.
                             Defaults to FIFOPolicy. Called once per intersection.
-            carla_world:    Live carla.World for CarlaTopologyLoader, or None for mock.
+            net_file:       Path to a SUMO .net.xml to read the topology from,
+                            or None to build the mock ring from network_config.
             network_config: The ``network`` section from simulation_config.yaml, or None.
 
         Returns:
@@ -45,7 +46,7 @@ class IntersectionNetworkFactory:
             policy_factory = FIFOPolicy
 
         loader = make_topology_loader(
-            carla_world=carla_world,
+            net_file=net_file,
             network_config=network_config,
         )
         topology = loader.load()

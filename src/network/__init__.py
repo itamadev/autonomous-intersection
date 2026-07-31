@@ -4,7 +4,7 @@ from .intersection_network import IntersectionNetwork, VehicleRoute
 from .topology_loader import (
     ITopologyLoader,
     MockTopologyLoader,
-    CarlaTopologyLoader,
+    SumoNetworkLoader,
     make_topology_loader,
 )
 from .factory import IntersectionNetworkFactory
@@ -18,7 +18,7 @@ __all__ = [
     "VehicleRoute",
     "ITopologyLoader",
     "MockTopologyLoader",
-    "CarlaTopologyLoader",
+    "SumoNetworkLoader",
     "make_topology_loader",
     "IntersectionNetworkFactory",
 ]

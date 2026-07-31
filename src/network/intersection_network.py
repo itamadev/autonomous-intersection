@@ -58,7 +58,7 @@ class IntersectionNetwork:
         Use IntersectionNetworkFactory.build() — do not instantiate directly.
 
     Thread safety:
-        Synchronous (matches CARLA sync mode). No locks needed — all calls happen
+        Synchronous (matches the simulator's stepped mode). No locks needed — all calls happen
         on the simulation main thread.
     """
 
@@ -89,6 +89,11 @@ class IntersectionNetwork:
     # ------------------------------------------------------------------
     # Registry access
     # ------------------------------------------------------------------
+
+    @property
+    def topology(self) -> NetworkTopology:
+        """The road graph this network coordinates. Read-only after construction."""
+        return self._topology
 
     def get_manager(self, intersection_id: str) -> IntersectionManager:
         """Return the IntersectionManager for the given id. Raises KeyError if absent."""
