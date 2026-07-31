@@ -11,7 +11,7 @@ class HourlyVolume:
     vehicles_per_hour: int
 
     def spawn_rate(self) -> float:
-        """Vehicles per second — used to set CARLA's spawn interval."""
+        """Vehicles per second — used to set the spawn interval."""
         return self.vehicles_per_hour / 3600.0
 
 

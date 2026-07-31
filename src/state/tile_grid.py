@@ -1,6 +1,6 @@
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -24,12 +24,33 @@ class TileGrid:
     Default: 10×10.  Configurable via simulation_config.yaml.
     """
 
-    def __init__(self, rows: int = 10, cols: int = 10) -> None:
+    def __init__(
+        self,
+        rows: int = 10,
+        cols: int = 10,
+        tile_size_m: float = 1.5,
+    ) -> None:
+        """
+        Args:
+            rows, cols:  Grid dimensions.
+            tile_size_m: Edge length of one tile in metres. The default 1.5m
+                         over a 10x10 grid covers a 15m x 15m junction — one
+                         tile is narrower than a vehicle, so the tile
+                         approximation never under-reserves.
+        """
         if rows <= 0 or cols <= 0:
             raise ValueError("Grid dimensions must be positive integers.")
+        if tile_size_m <= 0:
+            raise ValueError("tile_size_m must be positive.")
         self.rows = rows
         self.cols = cols
+        self.tile_size_m = tile_size_m
         self.total_tiles = rows * cols
+
+    @property
+    def extent_m(self) -> Tuple[float, float]:
+        """Physical size of the grid as (width_m, height_m)."""
+        return self.cols * self.tile_size_m, self.rows * self.tile_size_m
 
     def tile_id(self, row: int, col: int) -> int:
         """Convert (row, col) to a flat tile index."""
@@ -42,6 +63,28 @@ class TileGrid:
         if not (0 <= tile_id < self.total_tiles):
             raise IndexError(f"tile_id {tile_id} out of range [0, {self.total_tiles}).")
         return divmod(tile_id, self.cols)
+
+    def tile_id_from_xy(
+        self,
+        x: float,
+        y: float,
+        centre_x: float = 0.0,
+        centre_y: float = 0.0,
+    ) -> Optional[int]:
+        """
+        Map a world coordinate onto a tile, for a grid centred on an
+        intersection at (centre_x, centre_y).
+
+        Returns None when the point falls outside the grid — callers treat that
+        as "not inside this intersection" rather than an error, because a
+        traced path legitimately starts and ends beyond the junction box.
+        """
+        width_m, height_m = self.extent_m
+        col = int((x - centre_x + width_m / 2.0) // self.tile_size_m)
+        row = int((y - centre_y + height_m / 2.0) // self.tile_size_m)
+        if not (0 <= row < self.rows and 0 <= col < self.cols):
+            return None
+        return row * self.cols + col
 
     def neighbours(self, tile_id: int) -> List[int]:
         """Return adjacent tile IDs (N/S/E/W — no diagonals)."""
