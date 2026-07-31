@@ -1,5 +1,10 @@
-# Core
-# carla==0.9.15        # Uncomment on Ubuntu/Windows — not available on macOS
+# Simulator — SUMO + TraCI
+# eclipse-sumo ships the sumo/netconvert/sumo-gui binaries as a wheel, so no
+# system-level install is needed. traci is the control API, sumolib reads the
+# .net.xml road network.
+eclipse-sumo==1.27.1
+traci==1.27.1
+sumolib==1.27.1
 
 # Testing
 pytest==8.2.0

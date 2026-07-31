@@ -3,7 +3,7 @@
 scripts/visualize.py — Real-time Autonomous Intersection Manager Visualization
 
 Runs a self-contained 2D physics simulation using the project's real
-IntersectionManager + FIFOPolicy. No CARLA required — works on macOS.
+IntersectionManager + FIFOPolicy. No simulator process required.
 
 Usage:
     pip install pygame
@@ -411,7 +411,7 @@ class IntersectionSim:
         )
 
         v.request_tick = self.tick
-        self.collector.notify_request(req.request_id, float(self.tick))
+        self.collector.notify_request(req.request_id, req.vehicle_id, float(self.tick))
         result = self.manager.handle_request(req, float(self.tick))
 
         if isinstance(result, ReservationGrant):

@@ -1,12 +1,18 @@
-carla:
-  host: "localhost"
-  port: 2000
-  town: "Town05"
-  tick_rate: 20           # ticks per second (fixed_delta = 1/tick_rate)
+simulation:
+  tick_rate: 20           # steps per second (SUMO --step-length = 1/tick_rate)
+
+sumo:
+  config_file: "sumo/simulation.sumocfg"
+  net_file: "sumo/network.net.xml"
+  gui: false              # true launches sumo-gui instead of headless sumo
 
 tile_grid:
   rows: 10
   cols: 10
+  # 10 x 2.2m spans 22m, just covering the 20.8m junction box that netconvert
+  # generates for a 4-way, 2-lane intersection. One tile is narrower than a
+  # vehicle, so the tile approximation never under-reserves space.
+  tile_size_m: 2.2
 
 scheduling:
   policy: "fifo"          # options: fifo | priority | greedy_lookahead
@@ -27,9 +33,9 @@ scenario:
 
 traffic_volume_csv: "config/traffic_volume.csv"
 
-# Multi-intersection network topology (used by MockTopologyLoader on macOS/CI).
-# On Ubuntu with live CARLA, CarlaTopologyLoader discovers topology automatically
-# and ignores this section entirely.
+# Multi-intersection network topology, used by MockTopologyLoader for mock runs.
+# Live SUMO runs ignore this section: SumoNetworkLoader reads the same ring
+# straight out of sumo/network.net.xml, which is built from the same coordinates.
 network:
   intersections:
     - id: "INT_01"

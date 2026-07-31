@@ -218,3 +218,5 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# Generated KPI output — regenerate with `python main.py --all`
+results/
