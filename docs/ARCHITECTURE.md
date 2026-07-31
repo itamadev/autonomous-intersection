@@ -35,17 +35,17 @@ The result is a fully decentralised execution (each vehicle acts independently) 
 SUMO (Simulation of Urban MObility) is a purpose-built, open-source microscopic traffic simulator. TraCI (Traffic Control Interface) is its Python API for real-time control — analogous to CARLA's Python SDK but cross-platform and designed for traffic flow research.
 
 **Why SUMO for this project:**
-- Runs natively on macOS (`brew install sumo`) — no Ubuntu, no GPU, no blocked start
-- Simulation runs at up to 100× real-time — the full experiment grid completes in under 3 minutes
+- Runs natively on macOS — no Ubuntu, no GPU, no blocked start
+- Simulation runs far faster than real time — the full experiment grid (8 scenarios of 5 simulated minutes) completes in about a minute
 - Purpose-built for traffic flow KPI measurement (exactly what this study measures)
-- TraCI API is stable, well-documented, and pip-installable (`pip install traci`)
-- Built-in traffic light control API makes the fixed-signal baseline trivial to implement
+- Installs entirely through pip: `eclipse-sumo` ships the binaries, `traci` the control API, `sumolib` the network reader
+- Reports collisions itself, so the safety claim can be measured rather than asserted
 - Large academic library of validated results — directly comparable to published work
 
 ### Scope
 
-- **Platform**: SUMO 1.19+ with TraCI Python API
-- **Network**: 4-intersection ring topology (custom `.net.xml`), equivalent to CARLA Town05 in traffic flow terms
+- **Platform**: SUMO 1.27 with the TraCI Python API
+- **Network**: 4-intersection ring topology, built with `netconvert` from checked-in node and edge definitions
 - **Traffic calibration**: Real hourly vehicle counts from `traffic_volume.csv`
 - **Baseline comparison**: Fixed-signal timing (Webster's formula) via `WebsterBaseline`
 - **Evaluation**: Four density levels — Light (200 veh/hr), Moderate (500), Heavy (900), Saturated (1200+)
@@ -71,6 +71,9 @@ The system retains the same 7-layer structure as the CARLA design. The only laye
 │  TrajectoryPlanner   │  ConflictDetector             │
 │  SpeedController     │  ISchedulingPolicy            │
 ├──────────────────────┴──────────────────────────────┤
+│                  World-Model Layer                   │
+│  ISimulationDriver · SumoDriver · MockDriver         │
+├──────────────────────────────────────────────────────┤
 │                  Protocol Layer                      │
 │  ReservationRequest · Grant · Deny · Cancel          │
 ├──────────────────────────────────────────────────────┤
@@ -79,7 +82,7 @@ The system retains the same 7-layer structure as the CARLA design. The only laye
 │  TrafficVolumeConfig                                 │
 ├──────────────────────────────────────────────────────┤
 │                 Interface Layer                      │
-│  ISimInterface · SumoAdapter · CarlaSimMock          │
+│  ISimInterface · SumoAdapter · SimMock               │
 │  WorldStateProvider                                  │
 ├──────────────────────────────────────────────────────┤
 │               SUMO Simulation Layer                  │
@@ -98,6 +101,7 @@ The system retains the same 7-layer structure as the CARLA design. The only laye
 | Protocol | Message definitions — the language agents speak | No |
 | Agent (Vehicle) | Individual vehicle decision-making and speed control | Via Interface only |
 | Agent (Intersection) | Scheduling, conflict detection, tile management | No |
+| World Model | How a run reads geometry and advances vehicles through junctions | Via Interface only |
 | Network | Multi-intersection graph, routing, topology loading | Loader: reads `.net.xml` |
 | Analytics | Observation, metrics collection, KPI reporting | No |
 
@@ -125,24 +129,37 @@ SUMO runs as a separate process, controlled entirely via the TraCI socket protoc
 Operating mode: **synchronous** — `traci.simulationStep()` advances time by one configured step (`--step-length 0.05` for 20 steps/second, matching the original CARLA tick rate). The simulation does not advance until the Python controller calls `simulationStep()`.
 
 #### Network Definition (`.net.xml`)
-Describes roads, junctions, and lanes in SUMO's XML format. Generated with `netgenerate` or `netedit`. For this project: a 4-intersection ring with 4-way junctions, 2-lane roads, 200m segments, speed limit 50 km/h.
+A 4-intersection ring with 4-way junctions, 2-lane roads, 100m between junction centres
+and a 50 km/h limit. Built by `sumo/build_network.sh`, which runs `netconvert` over
+checked-in node and edge definitions rather than a generated grid — that gives exact
+control of junction ids and coordinates:
 
 ```xml
-<!-- sumo/network.net.xml (excerpt) -->
-<junction id="INT_NORTH" type="priority" x="0.0" y="200.0" .../>
-<junction id="INT_EAST"  type="priority" x="200.0" y="0.0" .../>
-<edge id="NORTH_TO_EAST" from="INT_NORTH" to="INT_EAST" .../>
+<!-- sumo/network.nod.xml -->
+<node id="INT_01" x="0.0"   y="0.0"   type="priority"/>
+<node id="INT_02" x="100.0" y="0.0"   type="priority"/>
+<!-- plus 8 outer stub nodes, one per approach -->
 ```
 
-Junction types are set to `"priority"` so that SUMO's built-in right-of-way logic is disabled — AIM protocol takes full control of access.
+The junctions sit at exactly the coordinates `MockTopologyLoader` and `VehicleSpawner`
+already assumed, so a SUMO run and a mock run place vehicles in the same world. The
+build script passes `--offset.disable-normalization`; without it `netconvert` shifts the
+network so its minimum corner is the origin, moving `INT_01` to (50,50) and silently
+desynchronising the two.
+
+Junction type stays `"priority"`. Right-of-way is switched off per vehicle at runtime
+instead (§5.4), because it is a property of the controller under test, not of the road.
 
 #### Routes Definition (`.rou.xml`)
-Defines vehicle types and 8 named routes through the network (one per direction pair):
+Defines the vehicle type and 8 named routes, one per approach direction. Route ids are
+positional (`approach_0`…`approach_7`) and line up with `VehicleSpawner`'s spawn
+configurations, so index N enters from the same direction in SUMO as in the mock:
 
 ```xml
-<vType id="DEFAULT_VEHTYPE" accel="2.6" decel="4.5" length="5.0" maxSpeed="13.9"/>
-<route id="N_to_S" edges="NORTH_TO_INT INT_TO_SOUTH"/>
-<route id="N_to_E" edges="NORTH_TO_INT INT_TO_EAST"/>
+<vType id="aim_vehicle" accel="2.6" decel="4.5" sigma="0.0"
+       length="4.5" width="2.0" minGap="2.5" maxSpeed="13.9"/>
+<route id="approach_0" edges="W1_INT_01 INT_01_INT_02 INT_02_E2"/>
+<route id="approach_1" edges="E2_INT_02 INT_02_INT_01 INT_01_W1"/>
 <!-- ... 6 more routes ... -->
 ```
 
@@ -152,20 +169,46 @@ Defines vehicle types and 8 named routes through the network (one per direction 
 
 #### `ISimInterface` *(Abstract — renamed from `ICarlaInterface`)*
 
-The single seam between agent code and any simulator. Contract is identical to the original `ICarlaInterface` — only the name changes. All existing unit tests that use `CarlaSimMock` continue to work with zero modification.
+The single seam between agent code and any simulator. The contract is simulator-agnostic: it speaks in vehicle ids, world coordinates, speeds and junction ids, and exposes no SUMO type. Every unit test drives it through `SimMock`.
 
 ```python
 class ISimInterface(ABC):
+    # Connection
     def connect(self, **kwargs) -> None: ...
     def disconnect(self) -> None: ...
-    def spawn_vehicle(self, vehicle_id: str, route_id: str, depart: float) -> str: ...
+
+    # Vehicles
+    def spawn_vehicle(self, blueprint_id: str, spawn_point_index: int) -> str: ...
     def destroy_vehicle(self, vehicle_id: str) -> None: ...
     def set_speed(self, vehicle_id: str, speed: float) -> None: ...
+    def release_speed_control(self, vehicle_id: str) -> None: ...
+    def set_simulator_right_of_way(self, enabled: bool) -> None: ...
+
+    # State
     def get_vehicle_state(self, vehicle_id: str) -> VehicleState: ...
-    def get_all_vehicle_states(self) -> dict[str, VehicleState]: ...
+    def get_all_vehicle_states(self) -> List[VehicleState]: ...
     def get_simulation_time(self) -> float: ...
+    def collision_count(self) -> int: ...
+
+    # Road network
+    def next_junction(self, vehicle_id: str) -> Optional[Tuple[str, float]]: ...
+    def junction_path(self, vehicle_id: str) -> Sequence[Tuple[float, float]]: ...
+
     def tick(self) -> None: ...
 ```
+
+Two contract decisions are worth calling out:
+
+**`spawn_vehicle` keeps an index, not a route id.** The interface speaks of "approach
+direction N", which `SumoAdapter` maps to the `approach_N` route in `routes.rou.xml`
+and `SimMock` maps to the matching entry coordinate. A SUMO route id in the signature
+would have leaked a simulator concept into every caller and broken the mock.
+
+**The road-network queries exist so no agent imports `traci`.** `next_junction()` and
+`junction_path()` answer "how far to the junction" and "which way through it" in plain
+world coordinates. Without them `VehicleAgent` would have to call TraCI directly,
+which is precisely the coupling the interface exists to prevent — and would have made
+the FSM untestable without a running simulator.
 
 #### `SumoAdapter`
 Concrete `ISimInterface` implementation using TraCI. Starts the SUMO process, opens the TraCI socket, and translates interface calls into TraCI API calls.
@@ -185,11 +228,27 @@ Key TraCI calls:
 
 `VehicleState` gains a new `road_id: str` field — the SUMO edge ID the vehicle is currently on. This is used by `VehicleAgent._check_cleared()` to detect intersection exit (internal SUMO edges start with `:`).
 
-#### `CarlaSimMock`
-Unchanged. Still the in-memory stub for unit tests. `road_id` defaults to `"road_0"` (non-internal edge) so existing tests are not affected.
+#### `SimMock`
+The in-memory stub for unit tests. Junction geometry is injectable, so `VehicleAgent`'s
+full FSM — including junction entry and clearance — is testable with no simulator.
+Spawn index N places the vehicle at the same approach entry point that `SumoAdapter`
+maps to route `approach_N`, so an index means the same direction in both.
 
 #### `WorldStateProvider`
-Unchanged. Fetches and caches all vehicle states once per tick before any agent runs. Guarantees consistent world snapshot within a single tick.
+Fetches and caches all vehicle states once per tick, guaranteeing every agent sees the
+same world within a tick.
+
+It also decides which fields survive a refresh, and that distinction is load-bearing:
+
+- **Observed** — position, speed, heading, road. Owned by the simulator, overwritten every tick.
+- **Protocol** — reservation status, request id, target intersection, late-arrival delta.
+  Owned by AIM, meaningless to the simulator, and carried across the refresh.
+
+Carrying the protocol fields is what makes the two adapters interchangeable. `SimMock`
+returns the same mutable objects each tick and would preserve them by accident;
+`SumoAdapter` rebuilds a snapshot from TraCI every tick and would otherwise reset every
+vehicle to IDLE — so each would re-request a reservation it already held and be denied
+by its own grant, and nothing would ever cross an intersection.
 
 ---
 
@@ -228,22 +287,29 @@ Unchanged. `IntersectionManager`, `ConflictDetector`, `FIFOPolicy`, `IScheduling
 
 ### 3.6 Agent Layer — Vehicle
 
-`VehicleAgent`'s FSM skeleton is unchanged. The five TODO stubs are now implemented using TraCI queries exposed via `ISimInterface`:
+`VehicleAgent`'s FSM skeleton is unchanged. The five stubs are implemented against
+`ISimInterface` — the agent never imports `traci`, so the same FSM runs unmodified
+against `SimMock` and against live SUMO.
 
-#### `_handle_idle()` — detect approaching intersection
-Uses `traci.vehicle.getNextTLS()` (accessible via the adapter) to detect proximity to a junction. Traffic Light Systems (TLS) in SUMO are co-located with junctions — this is a reliable proximity signal even when AIM has disabled the actual signals.
+#### `_handle_idle()` — track the intersection ahead
+Asks the interface for the junction ahead and its distance along the road. The vehicle
+stays IDLE until `ScenarioRunner` sees it within approach distance and issues the
+request; the runner owns that step because it also owns the `DataCollector`
+instrumentation wrapped around the protocol exchange.
+
+While ungranted, the agent holds the vehicle to a speed it can still stop at the line
+from (§5.5) — this is what makes the protocol enforcing rather than advisory.
 
 ```python
-def _handle_idle(self, state: VehicleState, sim_time: float) -> None:
-    tls_entries = traci.vehicle.getNextTLS(self._vehicle_id)
-    if not tls_entries:
+def _hold_at_stop_line(self, state: VehicleState) -> None:
+    if state.is_in_junction:
         return
-    tls_id, _, dist, _ = tls_entries[0]
-    if dist < self._config.approach_distance_m:
-        trajectory = self._planner.plan(self._vehicle_id, self._adapter,
-                                        self._tile_grid, sim_time + dist / state.speed)
-        self._send_request(trajectory, sim_time)
-        self._state = AgentState.REQUESTING
+    ahead = self._sim.next_junction(self.vehicle_id)
+    if ahead is None:
+        self._sim.release_speed_control(self.vehicle_id)
+        return
+    _, distance_m = ahead
+    self._controller.brake_for_stop_line(self.vehicle_id, distance_m=distance_m)
 ```
 
 #### `_follow_grant()` — execute speed profile
@@ -278,6 +344,35 @@ Replaces geometric approximation with SUMO internal edge shape data:
 5. Assign timesteps based on constant-speed traversal at grant speed
 
 `TileGrid` gains a new method `tile_id_from_xy(x, y)` that converts world coordinates (metres, matching SUMO's coordinate system) to a tile ID given the intersection's origin coordinates and tile size.
+
+---
+
+### 3.6a World-Model Layer
+
+#### `ISimulationDriver` *(Abstract)*
+`ScenarioRunner` owns the experiment — spawn timing, tick order, metrics — and is
+identical for every backend. What differs between a live run and a mock run is how
+the world answers three questions, and this interface isolates exactly those:
+
+1. How far is the vehicle from the intersection it is approaching?
+2. What path will it take through that intersection?
+3. How does a vehicle physically progress into and out of a junction?
+
+#### `SumoDriver`
+Answers all three from the road network: distance measured along the road, the real
+turning curve through the junction, and the simulator's own transitions on and off
+its internal roads. Also reports vehicles SUMO removed on arrival, which must be
+deregistered because no clearance event will ever arrive for them.
+
+#### `MockDriver`
+Supplies the same answers synthetically for runs with no road network: straight-line
+distance and a straight tile-to-tile crossing. Junction entry and exit are synthesised
+by writing the same `:`-prefixed road markers SUMO produces, so `VehicleAgent` runs
+its real clearance logic rather than a test-only shortcut — a mock run exercises the
+same FSM transitions a live run does.
+
+Adding a third backend means adding an implementation here and changing nothing in
+`ScenarioRunner` (Open/Closed).
 
 ---
 
@@ -346,7 +441,7 @@ Identical to the CARLA design. The protocol is simulator-agnostic.
 VehicleAgent                IntersectionManager           ReservationTable
      │                              │                            │
      │── detect junction via ──────>│                            │
-     │   traci.getNextTLS()         │                            │
+     │   next_junction() distance  │                            │
      │                              │                            │
      │── ReservationRequest ───────>│                            │
      │   (trajectory, speed,        │── find_conflict() ────────>│
@@ -391,9 +486,11 @@ VehicleAgent                IntersectionManager           ReservationTable
 
 ### 5.1 Junction Detection: `getNextTLS()` vs. Proximity Check
 
-**Chosen:** `traci.vehicle.getNextTLS()` — returns the next traffic light system on the vehicle's route with its distance.
+**Chosen:** the vehicle's remaining distance along its current road — `edge.getLength() − lane_position` — with the junction taken from that road's far end.
 
-**Rationale:** SUMO junctions are associated with TLS objects even when signals are inactive. `getNextTLS()` gives distance along the planned route — more reliable than Euclidean distance because it respects the road network topology. A vehicle on a parallel road 15m away but not approaching a junction will not trigger a false positive.
+**Rationale:** Distance measured along the road respects network topology, so a vehicle on a road that merely passes near a junction is never a false positive. It also needs no extra TraCI call: lane position is already part of the per-tick state subscription.
+
+**Alternative rejected:** `traci.vehicle.getNextTLS()`. This was the original plan, but it only reports junctions that carry a traffic light system. The generated network has no signals — AIM replaces them — so `getNextTLS()` returns nothing and no vehicle would ever detect an intersection.
 
 **Alternative rejected:** Euclidean distance to junction coordinates. Fails on roads that run close to but not toward a junction.
 
@@ -421,13 +518,56 @@ VehicleAgent                IntersectionManager           ReservationTable
 
 ---
 
-### 5.4 Disabling SUMO's Built-in Right-of-Way
+### 5.4 Who Arbitrates Junction Entry
 
-SUMO junctions with type `"priority"` apply built-in priority rules (yield, stop). This could conflict with the AIM protocol by adding simulator-level delays.
+SUMO applies its own right-of-way rules at junctions. Left on, they would both mask AIM's effect and add delays that are not AIM's; turned off for everyone, the fixed-signal baseline becomes an unrealistically unsafe strawman.
 
-**Solution:** Set all managed junctions to type `"right_before_left"` (no inherent priority) in `.net.xml`, and set all vehicles' `speedFactor` distribution to a fixed value. Agents then have full authority over speed via `setSpeed()`.
+**Chosen:** right-of-way enforcement is a per-run property, set through `ISimInterface.set_simulator_right_of_way()`, which `SumoAdapter` implements as the vehicle speed-mode bitmask.
 
-**Alternative:** Use junction type `"traffic_light"` and set all signal phases to green. This requires managing SUMO's TLS state via `traci.trafficlight.setPhase()`. Rejected as unnecessarily complex — the `"right_before_left"` approach achieves the same result with zero TraCI overhead.
+| Run | Speed mode | Who decides who enters |
+|---|---|---|
+| AIM | 23 (bit 3 cleared) | The reservation protocol |
+| Fixed-signal baseline | 31 (all checks) | The signal, over SUMO's ordinary rules |
+
+Clearing only bit 3 leaves safe car-following and the acceleration and deceleration limits intact, so vehicles remain physically realistic — only junction arbitration changes hands.
+
+**Alternative rejected:** encoding it in the network as junction type `"right_before_left"`. That is a property of the road, not of the controller under test, so both runs would have had to share it and the baseline would have been measured without the safety rules a real signalised junction has.
+
+**Verification.** With right-of-way disabled and no reservation protocol, a 5-minute saturated run produces junction collisions. The same run under AIM produces none — see §8.
+
+---
+
+### 5.5 Enforcing the Protocol at the Stop Line
+
+A reservation protocol that only advises is not a safety mechanism. Early runs collided inside junctions because a vehicle denied close to the intersection could not shed enough speed and crossed space it had never reserved.
+
+**Chosen:** a vehicle without a grant is held to the fastest speed from which it can still stop at the line — `v = sqrt(2·a·s)`, from `v² = 2as`. Far away this is above any road speed and imposes nothing; close in it brings the vehicle smoothly to rest at the line.
+
+**Rationale:** it makes junction entry without a grant impossible rather than merely unlikely, and it degrades gracefully — the constraint tightens continuously with distance instead of switching on at a threshold.
+
+**Alternative rejected:** a fixed deceleration ramp. It cannot stop a vehicle that was refused close to the junction, which is exactly the case that causes collisions.
+
+**Note:** the limit is commanded directly, never clamped to the vehicle's current speed. Clamping ratchets — a vehicle at rest re-imposes zero on itself every tick and can never pull away, deadlocking every queue at a red light.
+
+---
+
+### 5.6 Reserving a Window Rather Than an Instant
+
+A trajectory is planned from a predicted arrival and a constant traversal speed, but real vehicles drift off that prediction: traffic slows them, and SUMO's car-following model overrides the granted profile whenever holding it would be unsafe.
+
+**Chosen:** each tile is held for ±0.5s around its predicted occupancy, matching `VehicleAgent`'s late-arrival threshold. A vehicle that drifts further than that cancels and re-requests rather than relying on the padding.
+
+**Rationale:** without it two vehicles whose *actual* occupancies overlap can both be granted, because their *predicted* ones did not — a silent conflict that surfaces only as a collision.
+
+**Trade-off:** reservations are more conservative, so the denial rate rises. That is the correct direction to err for a safety claim, and measured throughput went up rather than down, because vehicles no longer lose their slots to drift.
+
+---
+
+### 5.7 Predicting Arrival with Acceleration
+
+**Chosen:** arrival time is computed from a kinematic model — accelerate at the vehicle type's rate up to cruise speed, then hold — rather than `distance / speed`.
+
+**Rationale:** the constant-speed form is badly wrong in the case that matters most. A vehicle held at a stop line starts from rest, so dividing distance by its target speed promises an arrival it cannot make. It then misses its slot, cancels, re-requests, and misses again — a livelock that leaves a queue permanently stationary. This was observed as a total gridlock of the baseline runs before the model was corrected.
 
 ---
 
@@ -457,7 +597,7 @@ This is the primary platform decision for this revision.
 | Sensor simulation | LIDAR, cameras, radar | None |
 | macOS support | ❌ GPU + Ubuntu required | ✅ Native |
 | Setup time | 3–4 days | 1 hour |
-| Simulation speed | ~1× real-time | ~100× real-time |
+| Simulation speed | ~1× real-time | ~75× real-time (measured) |
 | Purpose fit | AV perception + control | Traffic flow research |
 | Academic validity | High (AV papers) | High (traffic engineering papers) |
 | Non-AV vehicles | Modellable via sensors | Native SUMO actors |
@@ -469,7 +609,7 @@ This is the primary platform decision for this revision.
 
 ### 6.3 ISimInterface Abstraction
 
-The interface abstraction between agent code and the simulator is a key architectural decision independent of which simulator sits behind it: it means all 111 existing unit tests continue to run against `CarlaSimMock` with zero modification, and `SumoAdapter` only needs integration-level testing.
+The interface abstraction between agent code and the simulator is a key architectural decision independent of which simulator sits behind it: it means the whole agent and protocol layer runs against `SimMock` with no simulator process, leaving `SumoAdapter` to be covered by a small set of integration tests that start a real SUMO.
 
 ---
 
@@ -479,7 +619,7 @@ The interface abstraction between agent code and the simulator is a key architec
 |---|---|
 | **Single Responsibility** | `SumoAdapter` only translates TraCI calls. `SumoNetworkLoader` only loads topology from `.net.xml`. `ConflictDetector` only detects conflicts. `DataCollector` only records events. |
 | **Open/Closed** | `IntersectionManager` accepts any `ISchedulingPolicy`. `make_topology_loader()` accepts any source type (`"mock"`, `"sumo"`, `"carla"`) without modifying existing loaders. |
-| **Liskov Substitution** | `SumoAdapter` and `CarlaSimMock` are fully substitutable implementations of `ISimInterface`. `SumoNetworkLoader` and `MockTopologyLoader` are substitutable topology sources. `FIFOPolicy` and `WebsterBaseline` are both valid `ISchedulingPolicy` implementations. |
+| **Liskov Substitution** | `SumoAdapter` and `SimMock` are fully substitutable implementations of `ISimInterface`. `SumoNetworkLoader` and `MockTopologyLoader` are substitutable topology sources. `FIFOPolicy` and `WebsterBaseline` are both valid `ISchedulingPolicy` implementations. |
 | **Interface Segregation** | `ISimInterface` covers only what agents need (8 methods). Agents do not depend on the full TraCI API surface. `ISchedulingPolicy` has a single method. |
 | **Dependency Inversion** | `VehicleAgent` depends on `ISimInterface`, not `SumoAdapter`. `IntersectionManager` depends on `ISchedulingPolicy`, not `FIFOPolicy`. `ScenarioRunner` depends on `ISimInterface` — works identically with mock and live adapters. |
 
@@ -490,12 +630,13 @@ The interface abstraction between agent code and the simulator is a key architec
 | Scenario | Detection | Response |
 |---|---|---|
 | **Late vehicle arrival** | `_check_late_arrival()` compares `sim_time` vs `confirmed_arrival_time` each tick | If delta > 0.5s: send `ReservationCancel`, call `setSpeed(-1)` (return to SUMO model), reset to `IDLE` |
-| **Vehicle leaves route** | `traci.vehicle.getRoadID()` changes unexpectedly | `ScenarioRunner` detects vehicle departure via `traci.simulation.getArrivedIDList()`; calls `manager.on_vehicle_cleared()` |
-| **SUMO vehicle removed early** | `traci.vehicle.getIDList()` no longer contains vehicle ID | `WorldStateProvider.refresh()` returns empty state; `ScenarioRunner` removes agent from active list |
-| **Double reservation race** | `ReservationTable.reserve()` re-checks conflicts inside the lock after policy `evaluate()` | Synthetic `DENY` with `reason=CONFLICT` returned; vehicle decelerates and retries |
-| **Tile expiry** | `manager.tick(current_timestep)` called each tick | `release_expired()` purges all reservations with `timestep < current_timestep` |
-| **Manager overload at high density** | `denial_rate` tracked per manager | Logged in `DataCollector`; `IntersectionManager` returns `MANAGER_FULL` deny after queue depth threshold |
-| **Non-autonomous vehicles** | SUMO actors without a `VehicleAgent` | `IntersectionManager` reserves a 2-second buffer around their predicted position (based on speed + heading from `WorldStateProvider`) |
+| **Vehicle reaches its destination** | `SumoDriver.vanished_vehicle_ids()`, from `traci.simulation.getArrivedIDList()` | Deregistered and its tiles released. SUMO removes such vehicles itself, so no clearance event will ever arrive — without this they leak into the agent registry and hold tiles for the rest of the run |
+| **Vehicle never inserted** | Absent from the state cache; SUMO defers insertion while its lane is occupied | Skipped each tick until it appears. Subscriptions and commands are deferred to the step SUMO reports it as departed, since a vehicle that is not on the network cannot be addressed |
+| **Ungranted vehicle nearing a junction** | `next_junction()` distance, checked every tick while IDLE or DENIED | Held to a speed it can still stop from, reaching zero at the stop line (§5.5) |
+| **Double reservation race** | `ReservationTable.reserve()` re-checks conflicts inside the lock after policy `evaluate()` | Synthetic `DENY` with `reason=CONFLICT` returned; vehicle brakes and retries |
+| **Tile expiry** | `manager.tick()` each tick, keyed off the simulation clock rather than the loop counter | `release_expired()` purges reservations older than now. Using the loop counter would stop expiring anything from the second scenario of a run onward, once the clock and the counter diverge |
+| **Protocol state lost on refresh** | — | `WorldStateProvider` carries reservation status across a refresh. The live adapter rebuilds state objects from TraCI every tick; copying only observations would silently reset every vehicle to IDLE, so each would re-request a reservation it already held and be denied by its own grant |
+| **Degenerate planning speed** | Tile occupancy is `length / speed`, which diverges as speed nears zero | Planning uses the speed the vehicle will cross at, not its current crawl, and occupancy is capped. Uncapped this builds millions of tile-time pairs and stalls the run |
 
 ---
 
@@ -510,7 +651,32 @@ All KPIs are evaluated per traffic density level and compared against the fixed-
 | **Throughput** | Vehicles clearing a managed intersection per minute | veh/min | > baseline at light and moderate density |
 | **Denial rate** | Denials / (grants + denials) | % | < 15% at moderate, < 40% at heavy |
 | **Cancellation rate** | Cancellations / total requests | % | < 5% |
-| **Zero-collision rate** | Proportion of runs with 0 tile-overlap events in `ReservationTable` | % | 100% |
+| **Collisions** | Vehicles involved in a collision, from the simulator's own detector | count | 0 |
+
+Collisions are read from SUMO via `traci.simulation.getCollidingVehiclesNumber()` rather
+than inferred from the `ReservationTable`. Checking the table would only confirm that
+the protocol is self-consistent; the claim under test is that vehicles do not actually
+hit each other, and only the simulator can answer that.
+
+### Measured Results
+
+A full grid — 4 densities × {AIM, fixed-signal}, 5 simulated minutes each — completes in
+about 60 seconds of wall-clock time (roughly 75× real-time).
+
+| Density | AIM mean wait | Baseline mean wait | AIM veh/min | Baseline veh/min | AIM denial rate |
+|---|---|---|---|---|---|
+| Light (200/hr) | 0.00s | 4.64s | 2.2 | 1.9 | 0.0% |
+| Moderate (500/hr) | 0.25s | 4.80s | 4.9 | 2.3 | 7.2% |
+| Heavy (900/hr) | 0.39s | 5.02s | 8.1 | 4.2 | 9.8% |
+| Saturated (1200/hr) | 0.53s | 5.57s | 10.1 | 5.4 | 12.3% |
+
+Collisions were zero in every AIM run and every baseline run.
+
+**Why zero collisions is a meaningful result.** AIM runs with SUMO's right-of-way
+disabled, so nothing but the reservation protocol prevents two vehicles from meeting
+inside a junction. A control run — same network, same speed mode, no reservation
+protocol at all — produces junction collisions at saturated density. The protocol is
+what removes them.
 
 ### Baseline Comparison Method
 
