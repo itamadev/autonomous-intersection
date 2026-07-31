@@ -1,10 +1,10 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Callable, Optional
 from .trajectory_planner import TrajectoryPlanner
 from .speed_controller import SpeedController
-from ...carla_interface.i_carla_interface import ICarlaInterface
+from ...sim_interface.i_sim_interface import ISimInterface
 from ...agents.intersection.intersection_manager import IntersectionManager
-from ...protocol import ReservationRequest, ReservationGrant, ReservationDeny, ReservationCancel
+from ...protocol import ReservationGrant, ReservationDeny, ReservationCancel
 from ...state.vehicle_state import VehicleState, ReservationStatus
 
 if TYPE_CHECKING:
@@ -26,27 +26,33 @@ class VehicleAgent:
       4. Follows the granted speed profile, or decelerates on denial
       5. Notifies the network when it has cleared the intersection
 
-    Depends only on ICarlaInterface and IntersectionNetwork — never
-    on concrete CARLA types (Dependency Inversion).
+    Depends only on ISimInterface and IntersectionNetwork — never on traci or
+    any other concrete simulator type (Dependency Inversion). Every road-network
+    question it asks (how far to the next junction, which way through it) goes
+    through the interface, which is why the same FSM runs unchanged against
+    SimMock and against live SUMO.
     """
 
     def __init__(
         self,
         vehicle_id: str,
-        carla: ICarlaInterface,
+        sim: ISimInterface,
         planner: TrajectoryPlanner,
         controller: SpeedController,
         network: Optional[IntersectionNetwork] = None,
     ) -> None:
         self.vehicle_id = vehicle_id
-        self._carla = carla
+        self._sim = sim
         self._planner = planner
         self._controller = controller
         self._network: Optional[IntersectionNetwork] = network
 
         self._current_grant: Optional[ReservationGrant] = None
+        self._current_deny: Optional[ReservationDeny] = None
         self._target_manager: Optional[IntersectionManager] = None
         self._pending_request_id: Optional[str] = None
+        self._was_in_junction: bool = False
+        self._cancel_observer: Optional[Callable[[ReservationCancel], None]] = None
 
     # ------------------------------------------------------------------
     # Main tick
@@ -63,10 +69,11 @@ class VehicleAgent:
             self._check_late_arrival(state, sim_time)
 
         elif state.reservation_status == ReservationStatus.GRANTED:
-            self._follow_grant(state)
+            self._follow_grant(state, sim_time)
+            self._check_late_arrival(state, sim_time)
 
         elif state.reservation_status == ReservationStatus.DENIED:
-            self._handle_denial(state)
+            self._handle_denial(state, sim_time)
 
         elif state.reservation_status == ReservationStatus.CLEARING:
             self._check_cleared(state)
@@ -77,40 +84,131 @@ class VehicleAgent:
 
     def _handle_idle(self, state: VehicleState, sim_time: float) -> None:
         """
-        TODO: detect nearby intersection using CARLA waypoint API.
-        When within APPROACH_DISTANCE_M, compute trajectory and send request
-        via self._network.handle_request() (or directly to self._target_manager).
+        Track the intersection ahead while cruising.
+
+        The agent stays IDLE until it is within APPROACH_DISTANCE_M of a managed
+        junction; ScenarioRunner performs the actual request at that point, since
+        it owns the DataCollector instrumentation around the protocol exchange.
+        While cruising, speed control belongs to the simulator's own
+        car-following model rather than to a stale target speed.
         """
         if self._network is not None:
             self._target_manager = self._network.current_manager_for(self.vehicle_id)
-        # Full implementation depends on CARLA waypoint integration (Phase 2)
+        self._current_grant = None
+        self._current_deny = None
+        self._hold_at_stop_line(state)
 
-    def _follow_grant(self, state: VehicleState) -> None:
-        """Apply the confirmed speed profile from the grant."""
-        if self._current_grant:
-            # TODO: index into speed_profile by elapsed ticks since grant
-            target_speed = self._current_grant.speed_profile[0]
-            self._controller.set_target_speed(self.vehicle_id, target_speed)
+    def _follow_grant(self, state: VehicleState, sim_time: float) -> None:
+        """
+        Apply the confirmed speed profile from the grant.
 
-    def _handle_denial(self, state: VehicleState) -> None:
-        """Decelerate and schedule a retry."""
-        self._controller.decelerate(self.vehicle_id)
-        # TODO: retry request when earliest_retry_time is reached
+        The profile is a per-tick sequence starting at the confirmed arrival
+        time; indexing it by elapsed ticks keeps the vehicle on the exact
+        space-time path the manager reserved. Before the slot opens the vehicle
+        holds the first entry; once the profile is exhausted it holds the last,
+        which carries it out of the junction.
+        """
+        if not self._current_grant:
+            return
+
+        profile = self._current_grant.speed_profile
+        if not profile:
+            return
+
+        elapsed = sim_time - self._current_grant.confirmed_arrival_time
+        index = int(elapsed / self._tick_duration)
+        index = max(0, min(index, len(profile) - 1))
+        self._controller.set_target_speed(self.vehicle_id, profile[index])
+
+    def _handle_denial(self, state: VehicleState, sim_time: float) -> None:
+        """
+        Decelerate while the slot is unavailable, then retry.
+
+        Returning to IDLE is what triggers the retry: ScenarioRunner re-issues a
+        request for any IDLE or DENIED vehicle within approach distance, so the
+        next tick produces a fresh request with an updated arrival estimate.
+        """
+        if self._current_deny and sim_time >= self._current_deny.earliest_retry_time:
+            self._current_deny = None
+            state.reservation_status = ReservationStatus.IDLE
+            return
+        self._hold_at_stop_line(state)
+
+    def _hold_at_stop_line(self, state: VehicleState) -> None:
+        """
+        Enforce the protocol's safety invariant: only a vehicle holding a grant
+        may cross into a junction.
+
+        Without this the protocol is merely advisory — a vehicle refused close
+        to the junction cannot shed enough speed in time and drives through
+        space it never reserved, which is exactly how two ungranted vehicles
+        end up meeting inside one. Constraining an ungranted vehicle to a speed
+        it can still stop from makes entry impossible rather than unlikely.
+
+        A vehicle with no junction ahead, or already inside one, is left to the
+        simulator's own car-following model.
+        """
+        if state.is_in_junction:
+            return
+
+        ahead = self._sim.next_junction(self.vehicle_id)
+        if ahead is None:
+            self._sim.release_speed_control(self.vehicle_id)
+            return
+
+        _, distance_m = ahead
+        self._controller.brake_for_stop_line(self.vehicle_id, distance_m=distance_m)
 
     def _check_late_arrival(self, state: VehicleState, sim_time: float) -> None:
-        """Re-request if actual arrival will differ significantly from planned."""
-        # TODO: compare projected arrival vs confirmed slot; cancel + re-request if needed
-        pass
+        """
+        Cancel the reservation if the vehicle can no longer meet its slot.
+
+        Traffic ahead can hold a vehicle back past the time it promised to be in
+        the junction. Holding tiles it cannot use would block other vehicles, so
+        the reservation is released and the approach restarts from IDLE.
+        """
+        if self._current_grant is None or self._target_manager is None:
+            return
+
+        delta = sim_time - self._current_grant.confirmed_arrival_time
+        state.late_arrival_delta = delta
+
+        if delta > _LATE_ARRIVAL_THRESHOLD and not state.is_in_junction:
+            self.send_cancel(self._target_manager, reason="late_arrival")
+            state.reservation_status = ReservationStatus.IDLE
+            self._sim.release_speed_control(self.vehicle_id)
 
     def _check_cleared(self, state: VehicleState) -> None:
-        """Notify network once the vehicle exits the intersection."""
-        # TODO: detect exit via CARLA waypoint (Phase 2)
-        # When exit is confirmed:
+        """
+        Notify the network once the vehicle has fully exited the junction.
+
+        The transition from an internal junction road back to a normal road is
+        the simulator's own definition of "clear", so it needs no distance
+        threshold and cannot fire early on a wide junction.
+        """
+        if state.is_in_junction:
+            self._was_in_junction = True
+            return
+
+        if not self._was_in_junction:
+            return          # not yet entered — still approaching under its grant
+
+        self._was_in_junction = False
+        self._current_grant = None
+        self._pending_request_id = None
+        self._sim.release_speed_control(self.vehicle_id)
+
         if self._network is not None:
             self._target_manager = self._network.on_vehicle_cleared(self.vehicle_id)
         elif self._target_manager is not None:
             self._target_manager.on_vehicle_cleared(self.vehicle_id)
             self._target_manager = None
+
+        state.reservation_status = ReservationStatus.IDLE
+
+    @property
+    def _tick_duration(self) -> float:
+        return self._planner.tick_duration
 
     # ------------------------------------------------------------------
     # Protocol callbacks (called by IntersectionManager responses)
@@ -118,12 +216,24 @@ class VehicleAgent:
 
     def on_grant(self, grant: ReservationGrant) -> None:
         self._current_grant = grant
-        self._pending_request_id = None
+        self._current_deny = None
+        self._pending_request_id = grant.request_id
 
     def on_deny(self, deny: ReservationDeny) -> None:
         self._current_grant = None
+        self._current_deny = deny
         self._pending_request_id = None
         # SpeedController will handle deceleration on next tick
+
+    def set_cancel_observer(self, observer: Callable[[ReservationCancel], None]) -> None:
+        """
+        Register a callback invoked whenever this agent cancels a reservation.
+
+        Keeps the agent free of any analytics dependency: it announces the
+        cancellation, and whoever is collecting metrics decides what to do with
+        it (Observer pattern, as with the rest of DataCollector's inputs).
+        """
+        self._cancel_observer = observer
 
     def send_cancel(self, manager: IntersectionManager, reason: str = "") -> None:
         if self._pending_request_id:
@@ -133,5 +243,7 @@ class VehicleAgent:
                 reason=reason,
             )
             manager.handle_cancel(cancel)
+            if self._cancel_observer is not None:
+                self._cancel_observer(cancel)
             self._pending_request_id = None
             self._current_grant = None

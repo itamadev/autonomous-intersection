@@ -4,8 +4,8 @@ from ..i_scheduling_policy import ISchedulingPolicy
 from ....protocol import ReservationRequest, ReservationGrant, ReservationDeny
 from ....state import ReservationTable
 
-# Vehicle blueprint IDs that receive emergency priority in CARLA
-EMERGENCY_BLUEPRINTS = {"vehicle.ford.ambulance", "vehicle.carlamotors.firetruck"}
+# Vehicle type ids that receive emergency priority
+EMERGENCY_BLUEPRINTS = {"emergency_ambulance", "emergency_firetruck"}
 
 
 class PriorityPolicy(ISchedulingPolicy):
