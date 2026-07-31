@@ -1,4 +1,5 @@
 from __future__ import annotations
+import zlib
 from typing import Union
 from ..protocol import ReservationRequest, ReservationGrant, ReservationDeny, DenyReason
 
@@ -54,9 +55,14 @@ class WebsterBaseline:
         """
         Simulate a fixed-signal response.
 
-        Phase assignment: hash(vehicle_id) % NUM_PHASES determines which phase
-        gives the vehicle a green light. Current phase is derived from
-        (current_time mod cycle_length).
+        Phase assignment: the vehicle's approach road determines which phase
+        gives it a green light, so every vehicle queued on the same arm shares
+        one phase and the whole queue discharges together, as at a real signal.
+        Keying the phase off the vehicle instead would give consecutive cars in
+        one lane different greens, and the lead car would hold the rest on red
+        until the lane deadlocked.
+
+        Current phase is derived from (current_time mod cycle_length).
 
         Green → ReservationGrant at requested speed.
         Red  → ReservationDeny with retry_time = end of current red phase.
@@ -64,7 +70,7 @@ class WebsterBaseline:
         phase_time = current_time % self._cycle_length
         phase_index = int(phase_time / self._green_duration) % self._NUM_PHASES
 
-        vehicle_phase = hash(request.vehicle_id) % self._NUM_PHASES
+        vehicle_phase = self.phase_for(request.approach_id or request.vehicle_id)
         is_green = (phase_index == vehicle_phase)
 
         if is_green:
@@ -94,6 +100,24 @@ class WebsterBaseline:
             earliest_retry_time=retry_time,
             intersection_id="SIGNAL",
         )
+
+    def phase_for(self, approach_id: str) -> int:
+        """
+        Index of the signal phase that greens the given approach.
+
+        Uses CRC32 rather than the builtin hash(): Python randomises string
+        hashing per interpreter run, which would hand each approach a different
+        phase on every execution and make baseline results irreproducible.
+        """
+        return zlib.crc32(approach_id.encode()) % self._NUM_PHASES
+
+    def green_window_start(self, approach_id: str) -> float:
+        """
+        Seconds into a cycle at which the given approach turns green.
+        Exposed so callers and tests can reason about the signal without
+        duplicating the phase arithmetic.
+        """
+        return self.phase_for(approach_id) * self._green_duration
 
     @property
     def cycle_length(self) -> float:

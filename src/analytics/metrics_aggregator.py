@@ -16,6 +16,7 @@ class ScenarioMetrics:
     p95_wait_time: float
     mean_throughput_vpm: float
     total_cancellations: int
+    total_collisions: int = 0
 
     def __str__(self) -> str:
         return (
@@ -24,7 +25,8 @@ class ScenarioMetrics:
             f"Denial rate: {self.denial_rate:.1%}\n"
             f"  Wait time — mean: {self.mean_wait_time:.2f}s  P95: {self.p95_wait_time:.2f}s\n"
             f"  Throughput: {self.mean_throughput_vpm:.1f} veh/min\n"
-            f"  Cancellations: {self.total_cancellations}"
+            f"  Cancellations: {self.total_cancellations}\n"
+            f"  Collisions: {self.total_collisions}"
         )
 
 
@@ -54,6 +56,7 @@ class MetricsAggregator:
             p95_wait_time=self._percentile(wait_times, 95),
             mean_throughput_vpm=statistics.mean(throughputs) if throughputs else 0.0,
             total_cancellations=len(collector.cancellations),
+            total_collisions=collector.collisions,
         )
 
     @staticmethod

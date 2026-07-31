@@ -11,7 +11,7 @@ _FIELDNAMES = [
     "scenario_name", "policy_name",
     "total_grants", "total_denials", "denial_rate",
     "mean_wait_time_s", "p95_wait_time_s",
-    "mean_throughput_vpm", "total_cancellations",
+    "mean_throughput_vpm", "total_cancellations", "total_collisions",
 ]
 
 
@@ -59,6 +59,7 @@ class ResultsExporter:
                     "p95_wait_time_s": round(m.p95_wait_time, 4),
                     "mean_throughput_vpm": round(m.mean_throughput_vpm, 4),
                     "total_cancellations": m.total_cancellations,
+                    "total_collisions": m.total_collisions,
                 })
 
     def print_comparison(self) -> None:

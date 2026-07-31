@@ -42,14 +42,25 @@ class DataCollector:
         self.denials: List[DenyEvent] = []
         self.cancellations: List[ReservationCancel] = []
         self.throughput_snapshots: List[ThroughputSnapshot] = []
-        self._request_times: dict[str, float] = {}  # request_id → sim_time of request
+        self.collisions: int = 0
+        # vehicle_id → sim_time of its first request for the current approach
+        self._first_request_times: dict[str, float] = {}
 
-    def notify_request(self, request_id: str, sim_time: float) -> None:
-        """Call when a ReservationRequest is sent."""
-        self._request_times[request_id] = sim_time
+    def notify_request(self, request_id: str, vehicle_id: str, sim_time: float) -> None:
+        """
+        Call when a ReservationRequest is sent.
+
+        Only the *first* request of an approach is recorded. A denied vehicle
+        retries every retry window until it is granted, and the wait that
+        matters is the whole negotiation, not the last attempt of it — measuring
+        from the latest request would report zero for every vehicle, since a
+        request and its response are resolved within a single tick.
+        """
+        self._first_request_times.setdefault(vehicle_id, sim_time)
 
     def notify_grant(self, grant: ReservationGrant, sim_time: float) -> None:
-        wait = sim_time - self._request_times.get(grant.request_id, sim_time)
+        # Closing the vehicle's negotiation: the next approach starts a new wait.
+        wait = sim_time - self._first_request_times.pop(grant.vehicle_id, sim_time)
         self.grants.append(GrantEvent(
             vehicle_id=grant.vehicle_id,
             intersection_id=grant.intersection_id,
@@ -69,6 +80,10 @@ class DataCollector:
     def notify_cancel(self, cancel: ReservationCancel) -> None:
         self.cancellations.append(cancel)
 
+    def notify_collisions(self, count: int) -> None:
+        """Add the vehicles involved in a collision during one step."""
+        self.collisions += count
+
     def notify_throughput(self, intersection_id: str, sim_time: float, vpm: float) -> None:
         self.throughput_snapshots.append(ThroughputSnapshot(
             sim_time=sim_time,
@@ -81,4 +96,5 @@ class DataCollector:
         self.denials.clear()
         self.cancellations.clear()
         self.throughput_snapshots.clear()
-        self._request_times.clear()
+        self.collisions = 0
+        self._first_request_times.clear()
