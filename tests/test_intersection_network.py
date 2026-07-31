@@ -1,6 +1,6 @@
 """
 Unit tests for IntersectionNetwork, IntersectionRouter, NetworkTopology.
-All tests use MockTopologyLoader — zero CARLA dependency, runs on macOS/CI.
+All tests use MockTopologyLoader — zero simulator dependency.
 """
 from __future__ import annotations
 import pytest

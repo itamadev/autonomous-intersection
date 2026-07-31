@@ -1,6 +1,6 @@
 """
 Integration tests for ScenarioRunner.
-All tests use CarlaSimMock with short (2-5s) scenario runs — no CARLA required.
+All tests use SimMock with short (2-5s) scenario runs — no simulator required.
 """
 from __future__ import annotations
 import os
@@ -11,8 +11,8 @@ from src.analytics.scenario_runner import (
 from src.analytics.baseline import WebsterBaseline
 from src.analytics.results_exporter import ResultsExporter
 from src.analytics.metrics_aggregator import ScenarioMetrics
-from src.carla_interface.carla_sim_mock import CarlaSimMock
-from src.carla_interface.world_state_provider import WorldStateProvider
+from src.sim_interface.sim_mock import SimMock
+from src.sim_interface.world_state_provider import WorldStateProvider
 from src.network.factory import IntersectionNetworkFactory
 from src.agents.intersection.policies.fifo_policy import FIFOPolicy
 
@@ -22,19 +22,19 @@ from src.agents.intersection.policies.fifo_policy import FIFOPolicy
 # ------------------------------------------------------------------
 
 @pytest.fixture
-def mock_carla():
-    c = CarlaSimMock()
+def mock_sim():
+    c = SimMock()
     c.connect()
     return c
 
 
 @pytest.fixture
-def short_runner(mock_carla):
+def short_runner(mock_sim):
     """ScenarioRunner with a 2-second scenario for fast tests."""
     network = IntersectionNetworkFactory.build(policy_factory=FIFOPolicy)
-    wsp = WorldStateProvider(mock_carla)
+    wsp = WorldStateProvider(mock_sim)
     return ScenarioRunner(
-        carla=mock_carla,
+        sim=mock_sim,
         network=network,
         world_state_provider=wsp,
         tick_rate=20,
@@ -46,7 +46,7 @@ def short_runner(mock_carla):
 @pytest.fixture
 def config_dict():
     return {
-        "carla": {"tick_rate": 20},
+        "simulation": {"tick_rate": 20},
         "tile_grid": {"rows": 10, "cols": 10},
         "scenario": {"duration_seconds": 2},
     }

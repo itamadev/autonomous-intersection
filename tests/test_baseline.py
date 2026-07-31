@@ -1,6 +1,6 @@
 """
 Unit tests for WebsterBaseline.
-All tests run without CARLA — baseline is pure Python.
+Baseline is pure Python — no simulator required.
 """
 from __future__ import annotations
 import pytest
@@ -49,7 +49,7 @@ class TestWebsterSignalPhases:
     def test_green_phase_returns_grant(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
         req = _make_request("v_green")
-        vehicle_phase = hash("v_green") % 4
+        vehicle_phase = b.phase_for("v_green")
         # Place sim_time so that phase_index == vehicle_phase
         green_time = vehicle_phase * b.green_duration + 0.1
         result = b.handle_request(req, current_time=green_time)
@@ -59,7 +59,7 @@ class TestWebsterSignalPhases:
     def test_red_phase_returns_deny(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
         req = _make_request("v_red")
-        vehicle_phase = hash("v_red") % 4
+        vehicle_phase = b.phase_for("v_red")
         # Place sim_time in a phase that is NOT this vehicle's green
         wrong_phase = (vehicle_phase + 1) % 4
         red_time = wrong_phase * b.green_duration + 0.1
@@ -69,7 +69,7 @@ class TestWebsterSignalPhases:
     def test_deny_retry_time_is_in_future(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
         req = _make_request("v_red")
-        vehicle_phase = hash("v_red") % 4
+        vehicle_phase = b.phase_for("v_red")
         wrong_phase = (vehicle_phase + 1) % 4
         current_time = wrong_phase * b.green_duration + 0.1
         result = b.handle_request(req, current_time=current_time)
@@ -79,7 +79,7 @@ class TestWebsterSignalPhases:
     def test_grant_speed_profile_matches_request_speed(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
         req = _make_request("v_green")
-        vehicle_phase = hash("v_green") % 4
+        vehicle_phase = b.phase_for("v_green")
         green_time = vehicle_phase * b.green_duration + 0.1
         result = b.handle_request(req, current_time=green_time)
         assert isinstance(result, ReservationGrant)
@@ -100,7 +100,7 @@ class TestWebsterIntegration:
     def test_combined_baseline_run_produces_metrics(self):
         """Short baseline run through ScenarioRunner returns valid ScenarioMetrics."""
         config = {
-            "carla": {"tick_rate": 20},
+            "simulation": {"tick_rate": 20},
             "tile_grid": {"rows": 10, "cols": 10},
             "scenario": {"duration_seconds": 2},
         }
