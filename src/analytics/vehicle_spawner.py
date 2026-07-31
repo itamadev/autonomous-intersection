@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 if TYPE_CHECKING:
-    from ..carla_interface.i_carla_interface import ICarlaInterface
+    from ..sim_interface.i_sim_interface import ISimInterface
 
 
 @dataclass(frozen=True)
@@ -14,16 +14,17 @@ class SpawnConfig:
 
     spawn_x/y: world coordinates used for register_vehicle_route().
     dest_x/y:  world coordinates for the route destination.
-    spawn_point_index: passed to carla.spawn_vehicle() — determines initial
-                       mock position (x = index * 10 in CarlaSimMock).
-    blueprint_id: CARLA vehicle blueprint name.
+    spawn_point_index: passed to ISimInterface.spawn_vehicle(). SumoAdapter maps
+                       it to the "approach_<index>" route in routes.rou.xml;
+                       SimMock uses it to place the vehicle at x = index * 10.
+    blueprint_id: vehicle type identifier — a vType id in routes.rou.xml.
     """
     spawn_x: float
     spawn_y: float
     dest_x: float
     dest_y: float
     spawn_point_index: int
-    blueprint_id: str = "vehicle.tesla.model3"
+    blueprint_id: str = "aim_vehicle"
 
 
 class VehicleSpawner:
@@ -60,20 +61,20 @@ class VehicleSpawner:
     def __init__(
         self,
         spawn_rate: float,
-        carla: "ICarlaInterface",
+        sim: "ISimInterface",
         spawn_configs: Optional[List[SpawnConfig]] = None,
         seed: Optional[int] = None,
     ) -> None:
         """
         Args:
             spawn_rate:    Vehicles per second (e.g. 200/3600 for LIGHT density).
-            carla:         Interface used to call spawn_vehicle().
+            sim:           Interface used to call spawn_vehicle().
             spawn_configs: Override list of spawn configurations. Defaults to
                            DEFAULT_SPAWN_CONFIGS (8-direction ring topology).
             seed:          Optional RNG seed for reproducibility across runs.
         """
         self._rate = spawn_rate
-        self._carla = carla
+        self._sim = sim
         self._configs = spawn_configs or list(self.DEFAULT_SPAWN_CONFIGS)
         self._rng = random.Random(seed)
         self._next_spawn_time: float = self._draw_next_interval()
@@ -112,7 +113,7 @@ class VehicleSpawner:
         config = self._configs[self._config_index % len(self._configs)]
         self._config_index += 1
 
-        vehicle_id = self._carla.spawn_vehicle(
+        vehicle_id = self._sim.spawn_vehicle(
             blueprint_id=config.blueprint_id,
             spawn_point_index=config.spawn_point_index,
         )

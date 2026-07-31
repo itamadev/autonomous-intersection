@@ -4,9 +4,10 @@ from enum import Enum, auto
 from typing import Callable, Dict, List, Optional, Union
 from .data_collector import DataCollector
 from .metrics_aggregator import MetricsAggregator, ScenarioMetrics
+from .simulation_driver import ISimulationDriver, MockDriver
 from .vehicle_spawner import VehicleSpawner
-from ..carla_interface.i_carla_interface import ICarlaInterface
-from ..carla_interface.world_state_provider import WorldStateProvider
+from ..sim_interface.i_sim_interface import ISimInterface
+from ..sim_interface.world_state_provider import WorldStateProvider
 from ..network.intersection_network import IntersectionNetwork
 from ..agents.vehicle.vehicle_agent import VehicleAgent
 from ..agents.vehicle.trajectory_planner import TrajectoryPlanner
@@ -58,7 +59,7 @@ class ScenarioRunner:
       4. _despawn_completed_vehicles()
       5. network.tick(current_timestep)
       6. _maybe_record_throughput()
-      7. carla.tick()
+      7. sim.tick()
 
     DataCollector is notified entirely within _maybe_send_request() —
     a single call site that wraps network.handle_request() without any
@@ -73,25 +74,29 @@ class ScenarioRunner:
 
     def __init__(
         self,
-        carla: ICarlaInterface,
+        sim: ISimInterface,
         network: IntersectionNetwork,
         world_state_provider: WorldStateProvider,
         tile_grid: Optional[TileGrid] = None,
         tick_rate: int = 20,
         scenario_duration_s: int = 300,
         rng_seed: Optional[int] = 42,
+        driver: Optional[ISimulationDriver] = None,
     ) -> None:
         """
         Args:
-            carla:               ICarlaInterface implementation (mock or adapter).
+            sim:                 ISimInterface implementation (SimMock or SumoAdapter).
             network:             Pre-built IntersectionNetwork.
-            world_state_provider: WorldStateProvider wrapping the same carla.
+            world_state_provider: WorldStateProvider wrapping the same sim.
             tile_grid:           TileGrid for TrajectoryPlanner. Defaults to 10×10.
-            tick_rate:           Ticks per second. Default 20 (matches CARLA config).
+            tick_rate:           Ticks per second. Default 20 (0.05s per step).
             scenario_duration_s: Seconds per scenario run. Default 300.
             rng_seed:            Seed for VehicleSpawner RNG for reproducibility.
+            driver:              World-model strategy. Defaults to MockDriver, so a
+                                 runner built on SimMock needs no extra wiring; pass
+                                 a SumoDriver for a live SUMO run.
         """
-        self._carla = carla
+        self._sim = sim
         self._network = network
         self._wsp = world_state_provider
         self._tile_grid = tile_grid or TileGrid(10, 10)
@@ -107,8 +112,11 @@ class ScenarioRunner:
         self._agents: Dict[str, VehicleAgent] = {}
         self._intersection_cleared_counts: Dict[str, int] = {}
         self._spawner: Optional[VehicleSpawner] = None
-        self._controller = SpeedController(carla)
+        self._controller = SpeedController(sim)
         self._planner = TrajectoryPlanner(self._tile_grid, 1.0 / tick_rate)
+        self._driver = driver or MockDriver(
+            network=network, tile_grid=self._tile_grid, planner=self._planner
+        )
 
     # ------------------------------------------------------------------
     # Public API
@@ -119,6 +127,7 @@ class ScenarioRunner:
         density: TrafficDensity,
         policy_name: str,
         request_handler: Optional[RequestHandler] = None,
+        simulator_right_of_way: bool = False,
     ) -> ScenarioMetrics:
         """
         Run a single scenario and return its metrics.
@@ -129,24 +138,38 @@ class ScenarioRunner:
             request_handler: Optional override for network.handle_request().
                              Pass WebsterBaseline.handle_request for baseline runs.
                              When None, uses self._network.handle_request.
+            simulator_right_of_way:
+                             Whether the simulator arbitrates junction entry.
+                             False for AIM, which replaces right-of-way with the
+                             reservation protocol; True for the fixed-signal
+                             baseline, where lights sit on top of ordinary
+                             right-of-way rules rather than replacing them.
 
         Returns:
             ScenarioMetrics for this run. Also appended to self._results.
         """
+        self._sim.set_simulator_right_of_way(simulator_right_of_way)
         self._reset_scenario(density)
         handler: RequestHandler = request_handler or self._network.handle_request
 
         total_ticks = self._scenario_duration_s * self._tick_rate
         for tick in range(total_ticks):
-            sim_time = self._carla.get_simulation_time()
+            sim_time = self._sim.get_simulation_time()
 
             self._wsp.refresh()
             self._try_spawn(sim_time)
             self._tick_agents(sim_time, handler)
             self._despawn_completed_vehicles()
-            self._network.tick(tick)
+            # Expiry is keyed off the simulation clock, not the loop counter.
+            # Trajectory timesteps are derived from absolute sim_time, and the
+            # two only coincide while the clock starts at zero — in the second
+            # and later scenarios of a run the loop counter restarts and would
+            # stop expiring anything.
+            self._network.tick(int(sim_time / self._planner.tick_duration))
             self._maybe_record_throughput(tick, sim_time)
-            self._carla.tick()
+            self._sim.tick()
+            # Read collisions straight after the step that could have caused one.
+            self._collector.notify_collisions(self._sim.collision_count())
 
         scenario_name = density.name.capitalize()
         metrics = self._aggregator.aggregate(self._collector, scenario_name, policy_name)
@@ -170,18 +193,25 @@ class ScenarioRunner:
             for d in TrafficDensity
         ]
 
-    def export_csv(self, path: str) -> None:
+    def export_csv(self, path: str, policy_name: Optional[str] = None) -> None:
         """
-        Write all accumulated ScenarioMetrics to a CSV file.
+        Write accumulated ScenarioMetrics to a CSV file.
 
         Uses stdlib csv.DictWriter — no pandas required.
         Creates the parent directory if it does not exist.
         Overwrites any existing file at path.
 
         Args:
-            path: Filesystem path for the output CSV (e.g. "results/aim.csv").
+            path:        Filesystem path for the output CSV (e.g. "results/aim.csv").
+            policy_name: Write only the rows for this policy. Results accumulate
+                         across every run on this runner, so a baseline export
+                         would otherwise also contain the AIM rows written before it.
         """
-        if not self._results:
+        rows = [
+            m for m in self._results
+            if policy_name is None or m.policy_name == policy_name
+        ]
+        if not rows:
             return
 
         import os
@@ -191,12 +221,12 @@ class ScenarioRunner:
             "scenario_name", "policy_name",
             "total_grants", "total_denials", "denial_rate",
             "mean_wait_time_s", "p95_wait_time_s",
-            "mean_throughput_vpm", "total_cancellations",
+            "mean_throughput_vpm", "total_cancellations", "total_collisions",
         ]
         with open(path, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
             writer.writeheader()
-            for m in self._results:
+            for m in rows:
                 writer.writerow({
                     "scenario_name": m.scenario_name,
                     "policy_name": m.policy_name,
@@ -207,6 +237,7 @@ class ScenarioRunner:
                     "p95_wait_time_s": round(m.p95_wait_time, 4),
                     "mean_throughput_vpm": round(m.mean_throughput_vpm, 4),
                     "total_cancellations": m.total_cancellations,
+                    "total_collisions": m.total_collisions,
                 })
 
     def print_summary(self) -> None:
@@ -219,6 +250,25 @@ class ScenarioRunner:
     def results(self) -> List[ScenarioMetrics]:
         """Read-only view of accumulated ScenarioMetrics."""
         return list(self._results)
+
+    @property
+    def network(self) -> IntersectionNetwork:
+        """The intersection network this runner drives."""
+        return self._network
+
+    @property
+    def tick_rate(self) -> int:
+        """Simulation steps per second."""
+        return self._tick_rate
+
+    @property
+    def scenario_duration_s(self) -> int:
+        """Simulated seconds per scenario run."""
+        return self._scenario_duration_s
+
+    def disconnect(self) -> None:
+        """Shut down the underlying simulator connection."""
+        self._sim.disconnect()
 
     # ------------------------------------------------------------------
     # Internal: scenario reset
@@ -233,7 +283,7 @@ class ScenarioRunner:
         """
         for vehicle_id in list(self._agents.keys()):
             self._network.deregister_vehicle(vehicle_id)
-            self._carla.destroy_vehicle(vehicle_id)
+            self._sim.destroy_vehicle(vehicle_id)
         self._agents.clear()
 
         self._collector.reset()
@@ -245,7 +295,7 @@ class ScenarioRunner:
         if self._spawner is None:
             self._spawner = VehicleSpawner(
                 spawn_rate=rate,
-                carla=self._carla,
+                sim=self._sim,
                 seed=self._rng_seed,
             )
         else:
@@ -277,13 +327,16 @@ class ScenarioRunner:
         )
         agent = VehicleAgent(
             vehicle_id=vehicle_id,
-            carla=self._carla,
+            sim=self._sim,
             planner=self._planner,
             controller=self._controller,
             network=self._network,
         )
+        agent.set_cancel_observer(self._collector.notify_cancel)
         self._agents[vehicle_id] = agent
-        self._controller.set_target_speed(vehicle_id, DEFAULT_SPEED_MS)
+        # No initial speed command: a fresh vehicle already cruises under the
+        # simulator's own car-following model, and it is not yet addressable in
+        # SUMO anyway. The agent takes over speed only once it holds a grant.
 
     # ------------------------------------------------------------------
     # Internal: agent tick
@@ -297,9 +350,11 @@ class ScenarioRunner:
           1. _maybe_send_request() — drives IDLE/DENIED → request → GRANTED/DENIED
           2. agent.tick()          — handles GRANTED (speed following) and
                                      CLEARING (_check_cleared fires network.on_vehicle_cleared)
-          3. Mock transition:      GRANTED → CLEARING after one tick so that
-                                     agent._check_cleared() fires on the next tick
-          4. Post-clearance:       if route advanced, reset to IDLE and count clearance
+          3. driver.after_agent_tick() — advances junction occupancy, which the
+                                     live driver reads from the simulator and the
+                                     mock driver synthesises
+          4. Post-clearance:       if route advanced, count the clearance and let
+                                     the driver settle the vehicle onto its next leg
         """
         for vehicle_id, agent in list(self._agents.items()):
             try:
@@ -318,18 +373,7 @@ class ScenarioRunner:
             # Delegate GRANTED / CLEARING / REQUESTING to the agent FSM
             agent.tick(state, sim_time)
 
-            # Mock-mode transition: advance GRANTED → CLEARING after one tick
-            # so that agent._check_cleared() fires on the following tick.
-            # In Phase 2, this transition is driven by CARLA waypoint entry.
-            if state.reservation_status == ReservationStatus.GRANTED:
-                state.reservation_status = ReservationStatus.CLEARING
-                # Teleport mock vehicle to intersection centre so the next
-                # distance check resolves correctly for multi-hop routes.
-                if iid_before:
-                    node = self._network._topology.nodes.get(iid_before)
-                    if node:
-                        state.x = node.world_x
-                        state.y = node.world_y
+            self._driver.after_agent_tick(vehicle_id, state, iid_before)
 
             # Detect clearance: route advanced or completed after agent tick
             route_now = self._network.get_route(vehicle_id)
@@ -338,21 +382,11 @@ class ScenarioRunner:
                 and iid_before is not None
                 and (route_now.completed or route_now.current_index > index_before)
             ):
-                # Clearance happened — count it and reset status to IDLE
                 self._intersection_cleared_counts[iid_before] = (
                     self._intersection_cleared_counts.get(iid_before, 0) + 1
                 )
                 state.reservation_status = ReservationStatus.IDLE
-
-                # In mock mode, teleport vehicle to the next intersection
-                # so proximity check fires for the next hop
-                if not route_now.completed and route_now.current_intersection_id:
-                    next_node = self._network._topology.nodes.get(
-                        route_now.current_intersection_id
-                    )
-                    if next_node:
-                        state.x = next_node.world_x
-                        state.y = next_node.world_y
+                self._driver.after_clearance(vehicle_id, state, route_now)
 
     def _maybe_send_request(
         self,
@@ -372,41 +406,48 @@ class ScenarioRunner:
 
         No modifications to IntersectionNetwork or IntersectionManager needed.
         """
-        if state.reservation_status not in (
-            ReservationStatus.IDLE, ReservationStatus.DENIED
-        ):
+        # IDLE only. A denied vehicle stays DENIED until its own retry window
+        # opens, at which point VehicleAgent._handle_denial() returns it to IDLE
+        # and this fires again. Requesting on DENIED as well would re-ask every
+        # tick and ignore earliest_retry_time entirely.
+        if state.reservation_status is not ReservationStatus.IDLE:
             return
 
         manager = self._network.current_manager_for(vehicle_id)
         if manager is None:
             return
 
-        node = self._network._topology.nodes.get(manager.intersection_id)
-        if node is None:
-            return
-
-        dist = ((state.x - node.world_x) ** 2 + (state.y - node.world_y) ** 2) ** 0.5
-        if dist > APPROACH_DISTANCE_M:
-            return
-
-        speed = state.speed if state.speed > 0 else DEFAULT_SPEED_MS
-        arrival_tick = self._planner.arrival_timestep(sim_time, dist, speed)
-        entry_tile = self._tile_grid.tile_id(0, 0)
-        exit_tile = self._tile_grid.tile_id(
-            self._tile_grid.rows - 1, self._tile_grid.cols - 1
+        dist = self._driver.distance_to_intersection(
+            vehicle_id, state, manager.intersection_id
         )
-        trajectory = self._planner.plan(state, arrival_tick, entry_tile, exit_tile)
+        if dist is None or dist > APPROACH_DISTANCE_M:
+            return
+
+        # Plan for the speed the vehicle will be doing when it crosses, not the
+        # speed it happens to be doing now. A vehicle queued at a stop line is
+        # barely moving, and planning at its current crawl both misstates its
+        # arrival and inflates how long its body covers each tile — the tile is
+        # held for length/speed seconds, which diverges as speed approaches zero.
+        speed = max(state.speed, DEFAULT_SPEED_MS)
+        trajectory = self._driver.build_trajectory(
+            vehicle_id, state, manager.intersection_id, sim_time, dist, speed
+        )
+        if not trajectory:
+            # No crossing path available yet — retry on a later tick rather than
+            # sending a request the manager would have to reject as malformed.
+            return
 
         request = ReservationRequest(
             vehicle_id=vehicle_id,
             length=4.5,
             width=2.0,
-            arrival_time=sim_time + dist / speed,
+            arrival_time=self._driver.arrival_time(state, sim_time, dist, speed),
             speed=speed,
             trajectory=trajectory,
+            approach_id=state.road_id,
         )
 
-        self._collector.notify_request(request.request_id, sim_time)
+        self._collector.notify_request(request.request_id, request.vehicle_id, sim_time)
         result = handler(request, sim_time)
 
         if isinstance(result, ReservationGrant):
@@ -425,19 +466,29 @@ class ScenarioRunner:
 
     def _despawn_completed_vehicles(self) -> None:
         """
-        Remove vehicles whose route is complete from all registries.
+        Remove finished vehicles from all registries.
 
-        Called after agent ticks so that network.on_vehicle_cleared() has
-        already been called and route.completed is True.
+        Two things finish a vehicle: completing its route (the network has seen
+        it clear its last intersection), or the simulator removing it because it
+        drove off the end of the network. The second case must be handled
+        explicitly — no clearance event will ever arrive for those vehicles, so
+        without this they would leak into the agent registry and hold tiles for
+        the rest of the run.
+
+        Called after agent ticks so network.on_vehicle_cleared() has already run
+        and route.completed is up to date.
         """
-        to_remove = [
-            vid for vid in list(self._agents)
-            if self._network.get_route(vid) is not None
-            and self._network.get_route(vid).completed  # type: ignore[union-attr]
-        ]
+        to_remove = {
+            vid for vid in self._agents
+            if (route := self._network.get_route(vid)) is not None and route.completed
+        }
+        to_remove.update(
+            vid for vid in self._driver.vanished_vehicle_ids() if vid in self._agents
+        )
+
         for vehicle_id in to_remove:
             self._network.deregister_vehicle(vehicle_id)
-            self._carla.destroy_vehicle(vehicle_id)
+            self._sim.destroy_vehicle(vehicle_id)
             del self._agents[vehicle_id]
 
     # ------------------------------------------------------------------
@@ -471,53 +522,77 @@ class ScenarioRunner:
 
 def make_scenario_runner(
     config: dict,
-    carla: Optional[ICarlaInterface] = None,
+    sim: Optional[ISimInterface] = None,
+    use_sumo: bool = False,
 ) -> ScenarioRunner:
     """
     Build a ScenarioRunner from a parsed simulation_config.yaml dict.
 
     Args:
-        config: Parsed YAML dict (output of yaml.safe_load).
-        carla:  Optional pre-built ICarlaInterface. If None, builds CarlaSimMock.
+        config:   Parsed YAML dict (output of yaml.safe_load).
+        sim:      Optional pre-built ISimInterface. If None, builds SimMock
+                  (or a connected SumoAdapter when use_sumo is set).
+        use_sumo: Read the topology from the SUMO network file and drive the run
+                  with SumoDriver, rather than the mock ring and MockDriver.
 
     Returns:
         Fully configured ScenarioRunner ready for run_scenario() calls.
     """
-    from ..carla_interface.carla_sim_mock import CarlaSimMock
+    from ..sim_interface.sim_mock import SimMock
     from ..network.factory import IntersectionNetworkFactory
     from ..agents.intersection.policies.fifo_policy import FIFOPolicy
+    from .simulation_driver import MockDriver, SumoDriver
 
-    if carla is None:
-        carla = CarlaSimMock()
-        carla.connect()
+    sumo_cfg = config.get("sumo", {})
+    sim_cfg = config.get("simulation", {})
+    tick_rate = int(sim_cfg.get("tick_rate", 20))
+    net_file = sumo_cfg.get("net_file", "sumo/network.net.xml")
 
-    carla_cfg = config.get("carla", {})
-    tick_rate = int(carla_cfg.get("tick_rate", 20))
+    if sim is None:
+        if use_sumo:
+            from ..sim_interface.sumo_adapter import SumoAdapter
+            sim = SumoAdapter(net_file=net_file)
+            sim.connect(
+                config_path=sumo_cfg.get("config_file", "sumo/simulation.sumocfg"),
+                gui=bool(sumo_cfg.get("gui", False)),
+                step_length=1.0 / tick_rate,
+            )
+        else:
+            sim = SimMock()
+            sim.connect()
 
     grid_cfg = config.get("tile_grid", {})
     tile_grid = TileGrid(
         rows=int(grid_cfg.get("rows", 10)),
         cols=int(grid_cfg.get("cols", 10)),
+        tile_size_m=float(grid_cfg.get("tile_size_m", 1.5)),
     )
 
-    carla_world = getattr(carla, "_world", None)
     network = IntersectionNetworkFactory.build(
         policy_factory=FIFOPolicy,
-        carla_world=carla_world,
+        net_file=net_file if use_sumo else None,
         network_config=config.get("network"),
     )
 
-    wsp = WorldStateProvider(carla)
+    wsp = WorldStateProvider(sim)
+    planner = TrajectoryPlanner(tile_grid, 1.0 / tick_rate)
+
+    driver: ISimulationDriver = (
+        SumoDriver(sim=sim, network=network, tile_grid=tile_grid, planner=planner)
+        if use_sumo
+        else MockDriver(network=network, tile_grid=tile_grid, planner=planner)
+    )
 
     scenario_cfg = config.get("scenario", {})
     duration = int(scenario_cfg.get("duration_seconds", 300))
 
     return ScenarioRunner(
-        carla=carla,
+        sim=sim,
         network=network,
         world_state_provider=wsp,
         tile_grid=tile_grid,
         tick_rate=tick_rate,
         scenario_duration_s=duration,
         rng_seed=42,
+        driver=driver,
     )
