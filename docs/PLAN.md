@@ -61,11 +61,11 @@ These components have no simulator dependency and are fully built and tested.
 - [x] `make_scenario_runner()` factory builds from YAML config
 - [x] CSV export via `ResultsExporter`
 
-#### MetricsAggregator — reporting ✅ COMPLETE
+#### MetricsAggregator — reporting ⚠️ PARTIAL
 - [x] `aggregate()` → mean/P95 wait time, denial rate, mean throughput
 - [x] `ResultsExporter` → CSV export with AIM + baseline combined results
 - [x] `total_collisions` — safety KPI read from the simulator
-- [ ] matplotlib KPI plots: wait time distribution, throughput vs density _(deferred to Phase 2.9)_
+- [ ] matplotlib KPI plots: wait time distribution, throughput vs density _(Phase 2.9c)_
 
 #### Baseline (Fixed-Signal Timing) ✅ COMPLETE
 - [x] `WebsterBaseline` — 4-phase fixed-signal controller using Webster's formula `C = (1.5L + 5) / (1 - Y)`
@@ -238,14 +238,44 @@ wall-clock time (~75× real-time). Results:
 Zero collisions in every run. Output written to `results/aim_results.csv`,
 `results/baseline_results.csv` and `results/comparison.csv`.
 
-### 2.9 Analysis & Plots ⬜ REMAINING
+### 2.9 Analysis, Calibrated Run & Plots ⬜ REMAINING
 
-The measurements are in place; what is left is the write-up and the figures.
+The density-sweep measurements are in place. What is left is the calibrated run, the
+repeat runs, the figures and the write-up.
 
+#### 2.9a Calibrated peak-hour run
+
+`TrafficVolumeConfig` loads `config/traffic_volume.csv` and is fully tested, but nothing
+currently runs against it — the four density levels are fixed constants. That is the
+right choice for the controller comparison, where demand has to be the controlled
+variable (see `ARCHITECTURE.md` §3.3), but it leaves the project's real-traffic claim
+unexercised and the peak-hour question unanswerable.
+
+- [ ] Add a `run_calibrated_scenario(hour)` path that sources the spawn rate from
+      `TrafficVolumeConfig.spawn_rate_at(hour)` instead of `DENSITY_SPAWN_RATES`.
+      `VehicleSpawner` already takes an arbitrary rate, so nothing needs reshaping.
+- [ ] Add a `--hour N` flag to `main.py`, and `--peak-hour` as shorthand for
+      `TrafficVolumeConfig.peak_hour()` (17:00, 1050 veh/hr).
+- [ ] Run AIM and the baseline at the peak hour and export to
+      `results/peak_hour_results.csv`.
+- [ ] Optionally sweep all 24 hours to produce a day-profile curve — cheap, since a
+      simulated hour costs seconds, and it shows when AIM's advantage actually matters.
+
+Until this exists, the "calibrated against real-world traffic counts" claim should not
+appear in the write-up.
+
+#### 2.9b Repeat runs
+
+- [ ] Every figure currently reported is a **single sample** — the seed is hardcoded to
+      42. Add a `--seed`/`--repeats` flag, run each scenario 3×, and report mean ± σ.
+
+#### 2.9c Plots
+
+- [ ] `pip install -r requirements.txt` — matplotlib is listed but not yet installed
 - [ ] `plot_wait_times()`, `plot_throughput()`, `plot_denial_rate()` on `MetricsAggregator`
 - [ ] `results/wait_time_comparison.png`, `throughput_comparison.png`, `denial_rate_by_density.png`
-- [ ] Repeat each scenario 3× with different seeds and report variance
-- [ ] Write up the analysis against the questions below
+
+#### 2.9d Write-up
 
 Key questions the data now speaks to:
 - AIM's advantage grows with density — the throughput gap widens from 1.2× at light to
@@ -254,7 +284,8 @@ Key questions the data now speaks to:
   protocol itself; the binding constraint at high density is road capacity, not the manager.
 - Baseline queues grow without bound at saturated density while AIM's do not — the
   clearest single result in the study.
-- What is the throughput improvement at the real peak hour (17:00 → 1050 veh/hr)?
+- What is the throughput improvement at the real peak hour? **Blocked on 2.9a** — the
+  hourly dataset is not yet wired into a run.
 
 ### 2.10 Missing Unit Tests ✅
 
@@ -265,10 +296,14 @@ All four written, plus five further files covering the new SUMO components.
 
 ### 2.11 Final Submission — August 31
 
-- [ ] **Design document** — `ARCHITECTURE.md` is current; add the plots from 2.9
+- [ ] **Design document** — `ARCHITECTURE.md` is current; add the plots from 2.9c
 - [x] **README** — install, configure, run
 - [x] **Code** — clean, SOLID-compliant, all tests passing
-- [ ] **Results folder** — CSVs done, KPI plots outstanding
+- [ ] **Results folder** — density-sweep CSVs done; peak-hour CSV (2.9a) and plots (2.9c) outstanding
+- [ ] **Real-traffic claim** — only make it once 2.9a runs; the dataset is loaded and
+      tested today but does not drive any scenario
+- [ ] **Presentation deck** — `design_review.pptx` is CARLA-era. The final presentation
+      needs SUMO material: architecture, the platform-switch rationale, and the results
 - [ ] **Schedule 15–30 min presentation** with Lior Kaster
 
 ---
@@ -282,14 +317,18 @@ Mid-semester      ✅  Design review done (design_review.pptx + SPEAKER_NOTES.md
 July 6            ✅  Approval received to switch platform to SUMO + TraCI
 July 31           ✅  Phase 2 complete — SUMO integration running end to end,
                       285 tests / 94% coverage, full KPI grid collected
-August            →   Analysis, KPI plots, repeat runs for variance (2.9)
-August            →   Final write-up and documentation
+August            →   Calibrated peak-hour run (2.9a), repeat runs (2.9b),
+                      KPI plots (2.9c), analysis write-up (2.9d)
+August            →   SUMO presentation deck, final documentation
 August 31         →   Final submission deadline
 ```
 
 **Current state:** the system runs the complete experiment on live SUMO and produces
-the comparison the project set out to make. The remaining work is analysis and
-presentation, not implementation.
+the density-sweep comparison the project set out to make. What remains is mostly
+analysis and presentation. The one genuine piece of implementation left is 2.9a —
+sourcing spawn rates from `TrafficVolumeConfig` so the project's real-traffic claim is
+actually exercised rather than merely asserted. It is small: `VehicleSpawner` already
+accepts an arbitrary rate.
 
 ---
 

@@ -67,7 +67,7 @@ reservation protocol does produce junction collisions.
 autonomous-intersection-manager/
 ├── config/
 │   ├── simulation_config.yaml   # all tunable parameters
-│   └── traffic_volume.csv       # hourly vehicle counts (real-world calibration)
+│   └── traffic_volume.csv       # observed hourly counts (for the calibrated run, plan 2.9a)
 ├── sumo/
 │   ├── network.nod.xml          # junction definitions
 │   ├── network.edg.xml          # road definitions

@@ -46,7 +46,8 @@ SUMO (Simulation of Urban MObility) is a purpose-built, open-source microscopic 
 
 - **Platform**: SUMO 1.27 with the TraCI Python API
 - **Network**: 4-intersection ring topology, built with `netconvert` from checked-in node and edge definitions
-- **Traffic calibration**: Real hourly vehicle counts from `traffic_volume.csv`
+- **Demand**: Four fixed density levels for the headline comparison, with real hourly
+  vehicle counts available in `traffic_volume.csv` for a separate calibrated run (§3.3)
 - **Baseline comparison**: Fixed-signal timing (Webster's formula) via `WebsterBaseline`
 - **Evaluation**: Four density levels — Light (200 veh/hr), Moderate (500), Heavy (900), Saturated (1200+)
 
@@ -270,6 +271,32 @@ class VehicleState:
 ```
 
 The `road_id` field enables `_check_cleared()` without any additional TraCI calls in the agent tick — it's already in the state snapshot.
+
+#### `TrafficVolumeConfig`
+
+Loads observed hourly vehicle counts from `config/traffic_volume.csv` and converts them
+to spawn rates: `spawn_rate_at(hour)` returns vehicles per second, and `peak_hour()`
+returns the busiest hour in the dataset (17:00, at 1050 veh/hr).
+
+**What drives the headline comparison.** The four-density grid does *not* use this
+dataset. It uses four fixed levels — Light 200, Moderate 500, Heavy 900, Saturated
+1200 veh/hr — held identical across the AIM and baseline runs.
+
+That is deliberate. The study's question is how the two controllers compare *as demand
+varies*, which needs demand to be the controlled variable: equal for both controllers at
+each point, and spaced widely enough to show where the curves diverge. Real hourly
+counts are neither — they cluster around typical daytime volumes and would leave the
+saturation region, where the two controllers differ most, unsampled.
+
+**What the dataset is for.** A separate calibrated run: replay a real hour's demand and
+report what AIM does with it. That answers a different and complementary question — not
+"how do the controllers scale" but "what would this junction have looked like on a real
+evening". It is the natural bridge from a parameter sweep to a claim about actual
+traffic, and it is the outstanding piece of the evaluation (see PLAN.md §2.9).
+
+`VehicleSpawner` already accepts an arbitrary spawn rate, so the wiring is a matter of
+sourcing that rate from `TrafficVolumeConfig` rather than from `DENSITY_SPAWN_RATES`;
+no component needs to change shape.
 
 ---
 
@@ -680,7 +707,15 @@ what removes them.
 
 ### Baseline Comparison Method
 
-Same `ScenarioRunner`, same traffic density, same random seed, same `TrafficVolumeConfig`. Only the `ISchedulingPolicy` changes: `FIFOPolicy` for AIM runs, `WebsterBaseline` for baseline runs.
+Same `ScenarioRunner`, same density level, same spawn rate, same RNG seed, so both
+controllers face the identical arrival sequence. Two things change between the runs, and
+only two:
+
+- the request handler — `FIFOPolicy` via `IntersectionNetwork` for AIM, `WebsterBaseline` for the baseline;
+- who arbitrates junction entry — the protocol for AIM, the simulator for the baseline (§5.4).
+
+Demand comes from the four fixed density levels, not from `TrafficVolumeConfig`; see
+§3.3 for why, and for the calibrated run that uses the real dataset instead.
 
 Webster's formula (unchanged):
 ```
