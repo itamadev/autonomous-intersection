@@ -3,7 +3,7 @@ import csv
 from enum import Enum, auto
 from typing import Callable, Dict, List, Optional, Union
 from .data_collector import DataCollector
-from .metrics_aggregator import MetricsAggregator, ScenarioMetrics
+from .metrics_aggregator import MetricsAggregator, ScenarioMetrics, ScenarioSummary
 from .simulation_driver import ISimulationDriver, MockDriver
 from .vehicle_spawner import VehicleSpawner
 from ..sim_interface.i_sim_interface import ISimInterface
@@ -14,6 +14,7 @@ from ..agents.vehicle.trajectory_planner import TrajectoryPlanner
 from ..agents.vehicle.speed_controller import SpeedController
 from ..protocol import ReservationRequest, ReservationGrant, ReservationDeny
 from ..state.tile_grid import TileGrid
+from ..state.traffic_volume_config import TrafficVolumeConfig
 from ..state.vehicle_state import VehicleState, ReservationStatus
 
 
@@ -107,6 +108,7 @@ class ScenarioRunner:
         self._collector = DataCollector()
         self._aggregator = MetricsAggregator()
         self._results: List[ScenarioMetrics] = []
+        self._summaries: List[ScenarioSummary] = []
 
         # Per-scenario mutable state — reset in _reset_scenario()
         self._agents: Dict[str, VehicleAgent] = {}
@@ -128,9 +130,16 @@ class ScenarioRunner:
         policy_name: str,
         request_handler: Optional[RequestHandler] = None,
         simulator_right_of_way: bool = False,
+        seed: Optional[int] = None,
     ) -> ScenarioMetrics:
         """
-        Run a single scenario and return its metrics.
+        Run one of the four fixed density levels and return its metrics.
+
+        The levels are deliberately fixed rather than drawn from observed traffic:
+        this is the controller comparison, so demand has to be the controlled
+        variable — equal for both controllers at each point, and spaced widely
+        enough to reach saturation, where they differ most. Use
+        run_calibrated_scenario() to replay a real hour's demand instead.
 
         Args:
             density:         One of the four TrafficDensity levels.
@@ -144,12 +153,69 @@ class ScenarioRunner:
                              reservation protocol; True for the fixed-signal
                              baseline, where lights sit on top of ordinary
                              right-of-way rules rather than replacing them.
+            seed:            Overrides the runner's RNG seed for this run, so the
+                             same scenario can be repeated as independent samples.
 
         Returns:
             ScenarioMetrics for this run. Also appended to self._results.
         """
+        return self._run(
+            spawn_rate=DENSITY_SPAWN_RATES[density],
+            scenario_name=density.name.capitalize(),
+            policy_name=policy_name,
+            request_handler=request_handler,
+            simulator_right_of_way=simulator_right_of_way,
+            seed=seed,
+        )
+
+    def run_calibrated_scenario(
+        self,
+        hour: int,
+        policy_name: str,
+        traffic_volume: TrafficVolumeConfig,
+        request_handler: Optional[RequestHandler] = None,
+        simulator_right_of_way: bool = False,
+        seed: Optional[int] = None,
+    ) -> ScenarioMetrics:
+        """
+        Run a scenario at the demand actually observed during a given hour.
+
+        This answers a different question from the density sweep. The sweep asks
+        how the controllers scale as demand varies; this asks what the junction
+        would have looked like on a real day at that hour, which is what connects
+        the study to observed traffic rather than to chosen parameters.
+
+        Args:
+            hour:           Hour of day, 0-23, looked up in the volume dataset.
+            policy_name:    Label for ScenarioMetrics.
+            traffic_volume: Observed hourly counts.
+            request_handler, simulator_right_of_way, seed: as run_scenario().
+
+        Raises:
+            KeyError: if the dataset has no entry for that hour — an unknown hour
+                      is a missing measurement, not an hour with no traffic.
+        """
+        return self._run(
+            spawn_rate=traffic_volume.spawn_rate_at(hour),
+            scenario_name=f"{hour:02d}:00",
+            policy_name=policy_name,
+            request_handler=request_handler,
+            simulator_right_of_way=simulator_right_of_way,
+            seed=seed,
+        )
+
+    def _run(
+        self,
+        spawn_rate: float,
+        scenario_name: str,
+        policy_name: str,
+        request_handler: Optional[RequestHandler] = None,
+        simulator_right_of_way: bool = False,
+        seed: Optional[int] = None,
+    ) -> ScenarioMetrics:
+        """Execute one scenario at a given spawn rate. Shared by both entry points."""
         self._sim.set_simulator_right_of_way(simulator_right_of_way)
-        self._reset_scenario(density)
+        self._reset_scenario(spawn_rate, seed)
         handler: RequestHandler = request_handler or self._network.handle_request
 
         total_ticks = self._scenario_duration_s * self._tick_rate
@@ -171,10 +237,51 @@ class ScenarioRunner:
             # Read collisions straight after the step that could have caused one.
             self._collector.notify_collisions(self._sim.collision_count())
 
-        scenario_name = density.name.capitalize()
         metrics = self._aggregator.aggregate(self._collector, scenario_name, policy_name)
         self._results.append(metrics)
         return metrics
+
+    def run_repeated(
+        self,
+        density: TrafficDensity,
+        policy_name: str,
+        repeats: int = 3,
+        request_handler: Optional[RequestHandler] = None,
+        simulator_right_of_way: bool = False,
+    ) -> ScenarioSummary:
+        """
+        Run one scenario several times with different seeds and summarise it.
+
+        Each repetition uses seed = rng_seed + i, so runs are independent samples
+        of the same scenario yet the whole set is reproducible. Arrivals are drawn
+        from a Poisson process, so one run is a sample rather than the answer — the
+        spread across repetitions is what shows whether a gap between controllers
+        is real or noise.
+        """
+        if repeats < 1:
+            raise ValueError("repeats must be at least 1.")
+
+        base_seed = self._rng_seed if self._rng_seed is not None else 0
+        runs = [
+            self.run_scenario(
+                density,
+                policy_name,
+                request_handler=request_handler,
+                simulator_right_of_way=simulator_right_of_way,
+                seed=base_seed + i,
+            )
+            for i in range(repeats)
+        ]
+        summary = self._aggregator.summarise(
+            runs, density.name.capitalize(), policy_name
+        )
+        self._summaries.append(summary)
+        return summary
+
+    @property
+    def summaries(self) -> List[ScenarioSummary]:
+        """Read-only view of accumulated ScenarioSummary objects."""
+        return list(self._summaries)
 
     def run_all(
         self,
@@ -274,12 +381,20 @@ class ScenarioRunner:
     # Internal: scenario reset
     # ------------------------------------------------------------------
 
-    def _reset_scenario(self, density: TrafficDensity) -> None:
+    def _reset_scenario(
+        self, spawn_rate: float, seed: Optional[int] = None
+    ) -> None:
         """
         Reset all per-scenario mutable state before a new run.
 
         Destroys all active vehicles, clears the agent registry, resets
-        DataCollector, and reconfigures VehicleSpawner for the new density.
+        DataCollector, and reconfigures VehicleSpawner for the new spawn rate.
+
+        Args:
+            spawn_rate: Vehicles per second for the upcoming run.
+            seed:       Overrides the runner's default seed. Passing a different
+                        seed per repetition is what makes repeated runs of the
+                        same scenario independent samples rather than copies.
         """
         for vehicle_id in list(self._agents.keys()):
             self._network.deregister_vehicle(vehicle_id)
@@ -291,15 +406,15 @@ class ScenarioRunner:
             iid: 0 for iid in self._network.intersection_ids()
         }
 
-        rate = DENSITY_SPAWN_RATES[density]
+        run_seed = self._rng_seed if seed is None else seed
         if self._spawner is None:
             self._spawner = VehicleSpawner(
-                spawn_rate=rate,
+                spawn_rate=spawn_rate,
                 sim=self._sim,
-                seed=self._rng_seed,
+                seed=run_seed,
             )
         else:
-            self._spawner.reset(rate, seed=self._rng_seed)
+            self._spawner.reset(spawn_rate, seed=run_seed)
 
     # ------------------------------------------------------------------
     # Internal: spawn
