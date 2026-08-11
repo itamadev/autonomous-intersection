@@ -55,7 +55,11 @@ SUMO (Simulation of Urban MObility) is a purpose-built, open-source microscopic 
 
 ## 2. Architecture Layers
 
-The system retains the same 7-layer structure as the CARLA design. The only layer that changes is the bottom one — the simulator interface.
+Eight layers with strict unidirectional dependencies — each depends only on those
+below it. Seven carry over unchanged from the CARLA design; the simulator interface
+at the bottom was rewritten, and the world-model layer was added during the SUMO
+work to hold the one thing that genuinely differs between a live run and a mock one
+(§3.6a).
 
 ```
 ┌─────────────────────────────────────────────────────┐

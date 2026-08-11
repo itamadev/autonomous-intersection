@@ -32,7 +32,7 @@ SUMO (Simulation of Urban MObility) is a purpose-built, open-source microscopic 
 ### 1.1 Complete the Instructor Approval Loop
 - [x] Send the project proposal email to Lior Kaster
 - [x] Schedule and attend the topic approval meeting
-- [ ] Set up Kanban board in Trello once approved (course requirement)
+- [ ] Set up Kanban board in Trello (course requirement — carried to 3.4)
 - [x] Register for a mid-semester design review slot
 - [x] Initialize Git repository
 
@@ -224,21 +224,16 @@ than an artefact of the simulator's own safety rules.
 ### 2.8 Full Scenario Runs & KPI Collection ✅
 
 ```bash
-python main.py --all          # AIM + Webster across all 4 densities
+python main.py --all --repeats 3 --plots
 ```
 
-The complete grid — 8 scenarios of 5 simulated minutes — runs in about 60 seconds of
-wall-clock time (~75× real-time). Results:
+The complete grid — 4 densities x 2 controllers x 3 repetitions, 5 simulated
+minutes each — runs in about 3 minutes of wall-clock time (~75x real-time), and
+writes per-run CSVs, a mean/SD summary and the KPI figures to `results/`.
 
-| Density | AIM mean wait | Baseline mean wait | AIM veh/min | Baseline veh/min | AIM denials |
-|---|---|---|---|---|---|
-| Light | 0.00s | 4.64s | 2.2 | 1.9 | 0.0% |
-| Moderate | 0.25s | 4.80s | 4.9 | 2.3 | 7.2% |
-| Heavy | 0.39s | 5.02s | 8.1 | 4.2 | 9.8% |
-| Saturated | 0.53s | 5.57s | 10.1 | 5.4 | 12.3% |
-
-Zero collisions in every run. Output written to `results/aim_results.csv`,
-`results/baseline_results.csv` and `results/comparison.csv`.
+**Figures live in [RESULTS.md](RESULTS.md), not here.** The numbers that were in
+this section came from single runs and were superseded once repetitions were
+added; keeping a second copy in the plan is how the two drift apart.
 
 ### 2.9 Analysis, Calibrated Run & Plots ✅ COMPLETE
 
@@ -285,17 +280,90 @@ All four written, plus five further files covering the new SUMO components.
 
 ---
 
-### 2.11 Final Submission — August 31
+## Phase 3 — Submission ⬜ REMAINING
 
-- [x] **Design document** — `ARCHITECTURE.md` (design) + `RESULTS.md` (evaluation)
-- [x] **README** — install, configure, run
-- [x] **Code** — clean, SOLID-compliant, 316 tests passing at 95% coverage
-- [x] **Results folder** — all CSVs and the four KPI figures
-- [x] **Real-traffic claim** — exercised by the calibrated peak-hour run (2.9a)
-- [ ] **Presentation deck** — `design_review.pptx` is CARLA-era. The final presentation
-      needs SUMO material: architecture, the platform-switch rationale, and the results
-- [ ] **Schedule 15–30 min presentation** with Lior Kaster
-- [ ] **Kanban board** — still outstanding from 1.1
+All implementation and evaluation work is finished. What is left is presenting
+it, plus one outstanding course requirement.
+
+---
+
+### 3.1 Deliverables status
+
+| Deliverable | Status | Where |
+|---|---|---|
+| Design document | ✅ | [ARCHITECTURE.md](ARCHITECTURE.md) — layers, components, design decisions, edge cases |
+| Evaluation & analysis | ✅ | [RESULTS.md](RESULTS.md) — method, findings, threats to validity |
+| README / how to run | ✅ | [../README.md](../README.md) |
+| Code | ✅ | 316 tests, 95% coverage, SOLID-compliant |
+| Results folder | ✅ | `results/` — 4 CSVs + 4 KPI figures |
+| Presentation deck | ⬜ | see 3.2 |
+| Kanban board | ⬜ | see 3.4 |
+
+---
+
+### 3.2 Presentation deck ⬜
+
+`design_review.pptx` and `SPEAKER_NOTES.md` are from the mid-semester review and
+describe a CARLA project. They stay as the historical record of that review — the
+final presentation needs its own deck.
+
+Target 15–30 minutes. Suggested structure, with the source material for each part
+already written:
+
+| # | Slide | Draw from |
+|---|---|---|
+| 1 | Problem: signals stop vehicles that have nothing to yield to | ARCHITECTURE §1 |
+| 2 | Solution: tile reservation replaces the signal entirely | ARCHITECTURE §1, §4 |
+| 3 | Platform: why SUMO, and why the switch from CARLA | PLAN "Why SUMO", ARCHITECTURE §6.2 |
+| 4 | Architecture: 8 layers, the `ISimInterface` seam | ARCHITECTURE §2 |
+| 5 | SOLID in practice — one concrete example per principle | ARCHITECTURE §7 |
+| 6 | The protocol: request → grant/deny → clear | ARCHITECTURE §4 sequence diagram |
+| 7 | Design decisions that changed under test | ARCHITECTURE §5.4–5.7 |
+| 8 | Experiment design: what was controlled and why | RESULTS §1 |
+| 9–11 | Results: the three headline findings, one figure each | `results/*.png`, RESULTS §3 |
+| 12 | Zero collisions — and the control run that proves it means something | RESULTS §3.5 |
+| 13 | Peak-hour replay against observed traffic | RESULTS §3.6 |
+| 14 | Threats to validity | RESULTS §4 |
+| 15 | Conclusion and future work | RESULTS §5 |
+
+Two things worth doing that the deck cannot convey on its own:
+
+- **Live demo.** `python main.py --gui --density light` shows vehicles negotiating
+  a signal-free junction in the SUMO GUI. Far more convincing than a bar chart,
+  and it runs in seconds.
+- **Lead with the counter-intuitive finding.** The baseline's mean wait barely
+  moves across a 6× demand range (4.50s → 5.23s). Most of the delay a traffic
+  signal imposes is not caused by traffic — that reframes the whole comparison
+  and is the strongest opening the data offers.
+
+---
+
+### 3.3 Schedule the presentation ⬜
+
+- [ ] Book the 15–30 minute slot with Lior Kaster
+
+---
+
+### 3.4 Kanban board ⬜
+
+Outstanding from 1.1 and still a course requirement. The board can be populated
+retrospectively from this plan: Phases 1 and 2 as completed columns, Phase 3 as
+the live one.
+
+---
+
+### 3.5 Optional extensions
+
+Not required, and deliberately left undone. Each is a genuine extension rather
+than a gap, and `ISchedulingPolicy` means any of them can be added without
+touching existing code:
+
+| Extension | Why it is interesting |
+|---|---|
+| `PriorityPolicy` | Emergency pre-emption — releases conflicting reservations. The stub exists |
+| `GreedyLookAhead` | Throughput-optimised grants; would give a third curve to compare |
+| Mixed traffic | Human-driven vehicles that cannot reserve. The strongest assumption in the study (RESULTS §4) and the most valuable thing to relax |
+| More geometries | Results are from one 4-way ring; a different junction shape is untested |
 
 ---
 
@@ -306,19 +374,26 @@ May               ✅  Email sent, approval meeting, Git repo initialized
 May - June        ✅  Phase 1.2 core logic complete
 Mid-semester      ✅  Design review done (design_review.pptx + SPEAKER_NOTES.md)
 July 6            ✅  Approval received to switch platform to SUMO + TraCI
-July 31           ✅  Phase 2 complete — SUMO integration running end to end,
-                      full KPI grid collected
-August 11         ✅  Phase 2.9 complete — calibrated peak-hour run, 3x repeats
-                      with variance, four KPI figures, RESULTS.md write-up
-August            →   SUMO presentation deck, Kanban board
+July 31           ✅  SUMO integration running end to end (2.0-2.8)
+August 11         ✅  Phase 2 complete — calibrated peak-hour run, 3x repeats with
+                      variance, four KPI figures, RESULTS.md write-up
+August            →   Phase 3: presentation deck (3.2), book the slot (3.3),
+                      Kanban board (3.4)
 August 31         →   Final submission deadline
 ```
 
-**Current state:** the study is complete. The system runs the full experiment on live
-SUMO, reports every figure as a mean over repeated runs with its spread, replays real
-observed peak-hour demand, and the findings are written up in
-[RESULTS.md](RESULTS.md). No implementation work remains — what is left is the
-presentation deck and the course's Kanban-board requirement.
+**Current state:** the study is finished and written up. The system runs the full
+experiment on live SUMO, reports every figure as a mean over repeated runs with its
+spread, replays observed peak-hour demand, and produces its own figures. 316 tests at
+95% coverage.
+
+**No implementation work remains.** Phase 3 is presentation and course admin: build a
+SUMO-era deck, book the slot, and set up the Kanban board. Roughly 20 days of slack
+before the deadline — the risk now is over-polishing rather than running out of time.
+
+The most defensible thing left undone is mixed traffic — every vehicle in the study is
+a fully-connected AIM participant. That is stated as the study's strongest assumption
+in RESULTS §4 rather than left for a reader to notice.
 
 ---
 
@@ -339,7 +414,8 @@ presentation deck and the course's Kanban-board requirement.
 | VehicleAgent FSM (full) | ✅ |
 | VehicleSpawner (live) | ✅ |
 | Full scenario runs + KPI collection | ✅ |
-| KPI plots | ⬜ remaining (2.9) |
+| KPI plots (matplotlib) | ✅ |
+| Calibrated runs from observed traffic counts | ✅ |
 
 No Ubuntu/Windows machine or GPU is required at any stage, and SUMO installs into the
 project venv through pip — nothing is installed system-wide.
