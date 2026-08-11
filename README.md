@@ -20,20 +20,22 @@ SUMO installs through pip — the `eclipse-sumo` wheel ships the `sumo`, `sumo-g
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-python main.py --all          # full experiment grid on live SUMO (~60s)
-pytest                        # 285 tests
+python main.py --all --repeats 3 --plots   # the full study (~3 min)
+pytest                                     # 316 tests
 ```
 
 Other ways to run it:
 
 ```bash
+python main.py --peak-hour              # replay the busiest observed hour
+python main.py --hour 8                 # replay any hour in the dataset
 python main.py --gui --density light    # watch a run in the SUMO GUI
 python main.py --density heavy          # one density level
 python main.py --mock --all             # no simulator process (CI)
 python main.py --all --duration 60      # shorter scenarios
 ```
 
-Results are written to `results/` as CSV.
+Results are written to `results/` as CSV, plus PNG figures with `--plots`.
 
 To rebuild the road network after editing the node or edge definitions:
 
@@ -46,18 +48,29 @@ To rebuild the road network after editing the node or edge definitions:
 ## Results
 
 Four traffic densities, AIM against a Webster fixed-signal baseline, 5 simulated
-minutes each. The whole grid runs in about a minute of wall-clock time (~75× real-time).
+minutes each, 3 repetitions per point. Mean ± 1 SD; full analysis in
+**[docs/RESULTS.md](docs/RESULTS.md)**.
 
 | Density | AIM wait | Baseline wait | AIM veh/min | Baseline veh/min | AIM denials |
 |---|---|---|---|---|---|
-| Light (200/hr) | 0.00s | 4.64s | 2.2 | 1.9 | 0.0% |
-| Moderate (500/hr) | 0.25s | 4.80s | 4.9 | 2.3 | 7.2% |
-| Heavy (900/hr) | 0.39s | 5.02s | 8.1 | 4.2 | 9.8% |
-| Saturated (1200/hr) | 0.53s | 5.57s | 10.1 | 5.4 | 12.3% |
+| Light (200/hr) | 0.14 ± 0.25s | 4.50 ± 0.90s | 2.0 ± 0.2 | 1.4 ± 0.6 | 3.4% |
+| Moderate (500/hr) | 0.21 ± 0.07s | 4.69 ± 0.19s | 4.6 ± 0.3 | 3.0 ± 0.7 | 5.2% |
+| Heavy (900/hr) | 0.38 ± 0.06s | 4.73 ± 0.11s | 8.1 ± 0.5 | 4.0 ± 1.5 | 8.6% |
+| Saturated (1200/hr) | 0.57 ± 0.05s | 5.23 ± 0.16s | 9.9 ± 1.0 | 4.6 ± 1.6 | 13.1% |
 
-Zero collisions in every run. That result is meaningful because AIM runs with SUMO's
-own right-of-way rules switched off — a control run with the same setup and no
-reservation protocol does produce junction collisions.
+At the junction's real observed peak (17:00, 1050 veh/hr) AIM moved **1.46× the
+vehicles at 8.5× less delay**.
+
+Three findings stand out:
+
+- **AIM removes waiting rather than reducing it** — 8–32× lower mean wait, and its
+  *worst case* is shorter than the baseline's *average*. A fixed signal stops
+  vehicles whether or not anything conflicting is present.
+- **The advantage widens with demand** — 1.43× throughput at light traffic, 2.15× at
+  saturation, where the signal has hit its discharge capacity and AIM has not.
+- **Zero collisions in 26 runs.** This is meaningful because AIM runs with SUMO's
+  own right-of-way rules switched off; a control run with the same setup and no
+  reservation protocol does collide.
 
 ---
 
@@ -84,8 +97,10 @@ autonomous-intersection-manager/
 │   ├── state/                   # TileGrid, ReservationTable, VehicleState
 │   ├── network/                 # IntersectionNetwork, SumoNetworkLoader, Router
 │   └── analytics/               # DataCollector, MetricsAggregator, ScenarioRunner,
-│                                # ISimulationDriver (SumoDriver / MockDriver)
-├── tests/                       # 285 tests, 94% coverage
+│                                # ISimulationDriver (SumoDriver / MockDriver),
+│                                # kpi_plots
+├── docs/                        # ARCHITECTURE.md, PLAN.md, RESULTS.md
+├── tests/                       # 316 tests, 95% coverage
 ├── main.py
 └── requirements.txt
 ```
@@ -126,3 +141,6 @@ needs SUMO, and it skips cleanly without it.
 - Denial rate per traffic density
 - Collisions, read from the simulator rather than inferred from the reservation table
 - Comparison baseline: fixed-signal timing (Webster's method)
+
+Every figure is reported as a mean over repeated runs with its standard deviation —
+arrivals are a Poisson process, so a single run is one sample, not the answer.

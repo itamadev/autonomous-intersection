@@ -61,11 +61,12 @@ These components have no simulator dependency and are fully built and tested.
 - [x] `make_scenario_runner()` factory builds from YAML config
 - [x] CSV export via `ResultsExporter`
 
-#### MetricsAggregator — reporting ⚠️ PARTIAL
+#### MetricsAggregator — reporting ✅ COMPLETE
 - [x] `aggregate()` → mean/P95 wait time, denial rate, mean throughput
+- [x] `summarise()` → mean ± SD across repeated runs
 - [x] `ResultsExporter` → CSV export with AIM + baseline combined results
 - [x] `total_collisions` — safety KPI read from the simulator
-- [ ] matplotlib KPI plots: wait time distribution, throughput vs density _(Phase 2.9c)_
+- [x] matplotlib KPI plots — `src/analytics/kpi_plots.py`
 
 #### Baseline (Fixed-Signal Timing) ✅ COMPLETE
 - [x] `WebsterBaseline` — 4-phase fixed-signal controller using Webster's formula `C = (1.5L + 5) / (1 - Y)`
@@ -76,7 +77,7 @@ These components have no simulator dependency and are fully built and tested.
 ### 1.3 Test Coverage ✅ COMPLETE
 
 Target was ≥ 80% on all non-simulator code.
-**Current: 285 tests passing, 94% statement coverage.**
+**Current: 316 tests passing, 95% statement coverage.**
 
 | Test file | Status | What it covers |
 |---|---|---|
@@ -90,6 +91,7 @@ Target was ≥ 80% on all non-simulator code.
 | `test_simulation_driver.py` | ✅ DONE (26 tests) | SumoDriver and MockDriver strategies, braking law |
 | `test_world_state_provider.py` | ✅ DONE (15 tests) | caching, protocol-state carry-over across refresh |
 | `test_sumo_integration.py` | ✅ DONE (32 tests) | SumoNetworkLoader + SumoAdapter against a live SUMO process |
+| `test_calibrated_and_repeats.py` | ✅ DONE (31 tests) | calibrated-hour runs, repeat statistics, summary export, KPI figures |
 | `test_baseline.py` | ✅ DONE (10 tests) | Webster cycle calc, signal phases, grant/deny, ScenarioRunner integration |
 | `test_conflict_detector.py` | ✅ DONE | conflict detection logic |
 | `test_fifo_policy.py` | ✅ DONE | FIFO grant/deny, retry window |
@@ -238,73 +240,62 @@ wall-clock time (~75× real-time). Results:
 Zero collisions in every run. Output written to `results/aim_results.csv`,
 `results/baseline_results.csv` and `results/comparison.csv`.
 
-### 2.9 Analysis, Calibrated Run & Plots ⬜ REMAINING
+### 2.9 Analysis, Calibrated Run & Plots ✅ COMPLETE
 
-The density-sweep measurements are in place. What is left is the calibrated run, the
-repeat runs, the figures and the write-up.
+Written up in [RESULTS.md](RESULTS.md).
 
-#### 2.9a Calibrated peak-hour run
+#### 2.9a Calibrated peak-hour run ✅
+- [x] `ScenarioRunner.run_calibrated_scenario(hour, ...)` sources the spawn rate
+      from `TrafficVolumeConfig.spawn_rate_at(hour)` instead of `DENSITY_SPAWN_RATES`
+- [x] `--hour N` and `--peak-hour` on `main.py`
+- [x] AIM and baseline at 17:00 (1050 veh/hr) → `results/peak_hour_results.csv`
 
-`TrafficVolumeConfig` loads `config/traffic_volume.csv` and is fully tested, but nothing
-currently runs against it — the four density levels are fixed constants. That is the
-right choice for the controller comparison, where demand has to be the controlled
-variable (see `ARCHITECTURE.md` §3.3), but it leaves the project's real-traffic claim
-unexercised and the peak-hour question unanswerable.
+Result: **8.9 vs 6.1 veh/min (1.46×) at 0.57s vs 4.86s mean wait.** The
+real-traffic claim is now exercised rather than asserted.
 
-- [ ] Add a `run_calibrated_scenario(hour)` path that sources the spawn rate from
-      `TrafficVolumeConfig.spawn_rate_at(hour)` instead of `DENSITY_SPAWN_RATES`.
-      `VehicleSpawner` already takes an arbitrary rate, so nothing needs reshaping.
-- [ ] Add a `--hour N` flag to `main.py`, and `--peak-hour` as shorthand for
-      `TrafficVolumeConfig.peak_hour()` (17:00, 1050 veh/hr).
-- [ ] Run AIM and the baseline at the peak hour and export to
-      `results/peak_hour_results.csv`.
-- [ ] Optionally sweep all 24 hours to produce a day-profile curve — cheap, since a
-      simulated hour costs seconds, and it shows when AIM's advantage actually matters.
+#### 2.9b Repeat runs ✅
+- [x] `run_repeated()` runs each scenario with seeds 42..42+n and returns a
+      `ScenarioSummary` carrying mean and SD; `--repeats N` on `main.py`
+- [x] All reported figures are now mean ± 1 SD over 3 runs
 
-Until this exists, the "calibrated against real-world traffic counts" claim should not
-appear in the write-up.
+#### 2.9c Plots ✅
+- [x] `src/analytics/kpi_plots.py` — four figures into `results/`:
+      wait time, throughput, P95 wait, denial rate
+- [x] Palette validated for colour-vision deficiency and contrast before use;
+      error bars clipped at zero, since none of these KPIs can be negative
 
-#### 2.9b Repeat runs
+#### 2.9d Write-up ✅
+[RESULTS.md](RESULTS.md) covers the headline table, the analysis, the
+peak-hour replay, and a threats-to-validity section. Findings:
 
-- [ ] Every figure currently reported is a **single sample** — the seed is hardcoded to
-      42. Add a `--seed`/`--repeats` flag, run each scenario 3×, and report mean ± σ.
-
-#### 2.9c Plots
-
-- [ ] `pip install -r requirements.txt` — matplotlib is listed but not yet installed
-- [ ] `plot_wait_times()`, `plot_throughput()`, `plot_denial_rate()` on `MetricsAggregator`
-- [ ] `results/wait_time_comparison.png`, `throughput_comparison.png`, `denial_rate_by_density.png`
-
-#### 2.9d Write-up
-
-Key questions the data now speaks to:
-- AIM's advantage grows with density — the throughput gap widens from 1.2× at light to
-  1.9× at saturated. Worth stating precisely and explaining why.
-- Denial rate rises monotonically (0% → 12.3%) but never approaches saturation of the
-  protocol itself; the binding constraint at high density is road capacity, not the manager.
-- Baseline queues grow without bound at saturated density while AIM's do not — the
-  clearest single result in the study.
-- What is the throughput improvement at the real peak hour? **Blocked on 2.9a** — the
-  hourly dataset is not yet wired into a run.
+- AIM cuts mean wait **8–32×** and its *worst case* beats the baseline's *average*.
+  Most of the delay a signal imposes is not caused by traffic.
+- The throughput advantage **widens with demand**, 1.43× → 2.15×.
+- Denial rate rises monotonically to 13.1% but does not approach a ceiling — at
+  high demand the binding constraint is road capacity, not the scheduler.
+- **Zero collisions in 26 runs**, with the simulator's right-of-way disabled; a
+  control run without the protocol does collide.
+- The saturated baseline never reaches steady state (occupancy grows 16 → 49
+  vehicles), so its measured throughput overstates what it can sustain.
 
 ### 2.10 Missing Unit Tests ✅
 
 All four written, plus five further files covering the new SUMO components.
-285 tests, 94% coverage.
+316 tests, 95% coverage.
 
 ---
 
 ### 2.11 Final Submission — August 31
 
-- [ ] **Design document** — `ARCHITECTURE.md` is current; add the plots from 2.9c
+- [x] **Design document** — `ARCHITECTURE.md` (design) + `RESULTS.md` (evaluation)
 - [x] **README** — install, configure, run
-- [x] **Code** — clean, SOLID-compliant, all tests passing
-- [ ] **Results folder** — density-sweep CSVs done; peak-hour CSV (2.9a) and plots (2.9c) outstanding
-- [ ] **Real-traffic claim** — only make it once 2.9a runs; the dataset is loaded and
-      tested today but does not drive any scenario
+- [x] **Code** — clean, SOLID-compliant, 316 tests passing at 95% coverage
+- [x] **Results folder** — all CSVs and the four KPI figures
+- [x] **Real-traffic claim** — exercised by the calibrated peak-hour run (2.9a)
 - [ ] **Presentation deck** — `design_review.pptx` is CARLA-era. The final presentation
       needs SUMO material: architecture, the platform-switch rationale, and the results
 - [ ] **Schedule 15–30 min presentation** with Lior Kaster
+- [ ] **Kanban board** — still outstanding from 1.1
 
 ---
 
@@ -316,19 +307,18 @@ May - June        ✅  Phase 1.2 core logic complete
 Mid-semester      ✅  Design review done (design_review.pptx + SPEAKER_NOTES.md)
 July 6            ✅  Approval received to switch platform to SUMO + TraCI
 July 31           ✅  Phase 2 complete — SUMO integration running end to end,
-                      285 tests / 94% coverage, full KPI grid collected
-August            →   Calibrated peak-hour run (2.9a), repeat runs (2.9b),
-                      KPI plots (2.9c), analysis write-up (2.9d)
-August            →   SUMO presentation deck, final documentation
+                      full KPI grid collected
+August 11         ✅  Phase 2.9 complete — calibrated peak-hour run, 3x repeats
+                      with variance, four KPI figures, RESULTS.md write-up
+August            →   SUMO presentation deck, Kanban board
 August 31         →   Final submission deadline
 ```
 
-**Current state:** the system runs the complete experiment on live SUMO and produces
-the density-sweep comparison the project set out to make. What remains is mostly
-analysis and presentation. The one genuine piece of implementation left is 2.9a —
-sourcing spawn rates from `TrafficVolumeConfig` so the project's real-traffic claim is
-actually exercised rather than merely asserted. It is small: `VehicleSpawner` already
-accepts an arbitrary rate.
+**Current state:** the study is complete. The system runs the full experiment on live
+SUMO, reports every figure as a mean over repeated runs with its spread, replays real
+observed peak-hour demand, and the findings are written up in
+[RESULTS.md](RESULTS.md). No implementation work remains — what is left is the
+presentation deck and the course's Kanban-board requirement.
 
 ---
 
@@ -339,7 +329,7 @@ accepts an arbitrary rate.
 | Protocol layer (all 4 message types) | ✅ |
 | ReservationTable + ConflictDetector | ✅ |
 | FIFOPolicy + IntersectionManager | ✅ |
-| Full test suite (285 tests, 94% coverage) | ✅ |
+| Full test suite (316 tests, 95% coverage) | ✅ |
 | IntersectionNetwork logic | ✅ |
 | ScenarioRunner | ✅ |
 | MetricsAggregator | ✅ |
