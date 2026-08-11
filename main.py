@@ -3,8 +3,11 @@ Autonomous Intersection Manager — Entry Point
 Course 20973: Workshop in Autonomous Systems Simulation
 
 Usage:
-    # Run the full experiment grid against live SUMO:
-    python main.py --all
+    # Full experiment grid, 3 repeats per scenario, with plots:
+    python main.py --all --repeats 3 --plots
+
+    # Replay the busiest hour in the observed traffic data:
+    python main.py --peak-hour
 
     # Watch a single density run in the SUMO GUI:
     python main.py --gui --density light
@@ -21,6 +24,10 @@ from src.analytics.scenario_runner import (
 )
 from src.analytics.baseline import WebsterBaseline
 from src.analytics.results_exporter import ResultsExporter
+from src.state.traffic_volume_config import TrafficVolumeConfig
+
+AIM_POLICY = "FIFO"
+BASELINE_POLICY = "Webster"
 
 
 def load_config(path: str = "config/simulation_config.yaml") -> dict:
@@ -28,27 +35,124 @@ def load_config(path: str = "config/simulation_config.yaml") -> dict:
         return yaml.safe_load(f)
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Autonomous Intersection Manager")
+
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sumo", action="store_true",
                       help="Run against a live SUMO process over TraCI (the default)")
     mode.add_argument("--mock", action="store_true",
                       help="Run against SimMock — no simulator process required")
+
+    what = parser.add_mutually_exclusive_group()
+    what.add_argument("--all", action="store_true",
+                      help="Run all 4 density levels for both AIM and Webster baseline")
+    what.add_argument("--density",
+                      choices=["light", "moderate", "heavy", "saturated"],
+                      help="Run a single density level (AIM only)")
+    what.add_argument("--hour", type=int, metavar="H",
+                      help="Replay the demand observed at hour H (0-23), AIM vs baseline")
+    what.add_argument("--peak-hour", action="store_true",
+                      help="Replay the busiest hour in the traffic dataset")
+
+    parser.add_argument("--repeats", type=int, default=1, metavar="N",
+                        help="Repetitions per scenario with different seeds. "
+                             "N>1 reports mean +/- standard deviation (default: 1)")
+    parser.add_argument("--plots", action="store_true",
+                        help="Write KPI comparison plots to the output directory")
     parser.add_argument("--gui", action="store_true",
                         help="Launch sumo-gui instead of headless sumo")
     parser.add_argument("--config", default="config/simulation_config.yaml")
-    parser.add_argument("--all", action="store_true",
-                        help="Run all 4 density levels for both AIM and Webster baseline")
-    parser.add_argument("--density",
-                        choices=["light", "moderate", "heavy", "saturated"],
-                        default=None,
-                        help="Run a single density level (AIM only)")
     parser.add_argument("--duration", type=int, default=None,
                         help="Override scenario duration, in simulated seconds")
     parser.add_argument("--output-dir", default="results",
-                        help="Directory for CSV output files (default: results/)")
-    args = parser.parse_args()
+                        help="Directory for CSV and plot output (default: results/)")
+    return parser
+
+
+def baseline_for(density: TrafficDensity):
+    """Webster controller calibrated to this density's demand."""
+    return WebsterBaseline(DENSITY_SPAWN_RATES[density]).handle_request
+
+
+def run_density_grid(runner, exporter, args) -> None:
+    """The headline experiment: every density level, both controllers."""
+    if args.repeats > 1:
+        print(f"\n[main] Running AIM and baseline — 4 densities x {args.repeats} repeats …")
+        for density in TrafficDensity:
+            exporter.add_summaries([
+                runner.run_repeated(density, AIM_POLICY, repeats=args.repeats),
+                runner.run_repeated(
+                    density, BASELINE_POLICY, repeats=args.repeats,
+                    request_handler=baseline_for(density),
+                    simulator_right_of_way=True,
+                ),
+            ])
+        exporter.add_results(runner.results)
+        return
+
+    print("\n[main] Running AIM — all 4 densities …")
+    exporter.add_results(runner.run_all(AIM_POLICY))
+    runner.print_summary()
+
+    print("\n[main] Running Webster baseline — all 4 densities …")
+    exporter.add_results([
+        runner.run_scenario(
+            density, BASELINE_POLICY,
+            request_handler=baseline_for(density),
+            # A signalised junction keeps its ordinary right-of-way rules;
+            # only AIM replaces them.
+            simulator_right_of_way=True,
+        )
+        for density in TrafficDensity
+    ])
+
+
+def run_calibrated(runner, exporter, args, config) -> None:
+    """
+    Replay a real hour's demand through both controllers.
+
+    This is the bridge from a parameter sweep to a claim about actual traffic:
+    the density grid shows how the controllers scale, this shows what the
+    junction would have done on a real evening.
+    """
+    volumes = TrafficVolumeConfig.from_csv(
+        config.get("traffic_volume_csv", "config/traffic_volume.csv")
+    )
+    hour = volumes.peak_hour().hour if args.peak_hour else args.hour
+    observed = volumes.spawn_rate_at(hour) * 3600.0
+    label = "peak hour" if args.peak_hour else f"hour {hour:02d}"
+    print(f"\n[main] Replaying {label} — {observed:.0f} veh/hr observed …")
+
+    results = [
+        runner.run_calibrated_scenario(hour, AIM_POLICY, volumes),
+        runner.run_calibrated_scenario(
+            hour, BASELINE_POLICY, volumes,
+            request_handler=WebsterBaseline(volumes.spawn_rate_at(hour)).handle_request,
+            simulator_right_of_way=True,
+        ),
+    ]
+    for metrics in results:
+        print(metrics)
+    exporter.add_results(results)
+    runner.export_csv(f"{args.output_dir}/peak_hour_results.csv")
+
+
+def write_plots(exporter, output_dir: str) -> None:
+    """Render KPI figures, reporting clearly if matplotlib is absent."""
+    try:
+        from src.analytics.kpi_plots import write_all_plots
+    except ImportError:
+        print("[main] Plots skipped — matplotlib is not installed "
+              "(pip install -r requirements.txt).")
+        return
+    written = write_all_plots(exporter, output_dir)
+    for path in written:
+        print(f"[main] Wrote {path}")
+
+
+def main() -> None:
+    args = build_parser().parse_args()
 
     config = load_config(args.config)
     if args.duration is not None:
@@ -71,43 +175,48 @@ def main() -> None:
     exporter = ResultsExporter()
 
     try:
-        # --- Run AIM scenarios ---
-        if args.density:
+        if args.peak_hour or args.hour is not None:
+            run_calibrated(runner, exporter, args, config)
+
+        elif args.density:
             density = TrafficDensity[args.density.upper()]
             print(f"\n[main] Running AIM — {density.name} density …")
-            m = runner.run_scenario(density, "FIFO")
-            print(m)
-            exporter.add_results([m])
-            runner.export_csv(f"{args.output_dir}/aim_results.csv", policy_name="FIFO")
+            if args.repeats > 1:
+                summary = runner.run_repeated(density, AIM_POLICY, repeats=args.repeats)
+                print(summary)
+                exporter.add_summaries([summary])
+                exporter.add_results(runner.results)
+            else:
+                metrics = runner.run_scenario(density, AIM_POLICY)
+                print(metrics)
+                exporter.add_results([metrics])
+            runner.export_csv(f"{args.output_dir}/aim_results.csv", policy_name=AIM_POLICY)
+
         elif args.all:
-            print("\n[main] Running AIM — all 4 densities …")
-            aim_results = runner.run_all("FIFO")
-            runner.export_csv(f"{args.output_dir}/aim_results.csv", policy_name="FIFO")
-            runner.print_summary()
-            exporter.add_results(aim_results)
+            run_density_grid(runner, exporter, args)
+            runner.export_csv(f"{args.output_dir}/aim_results.csv",
+                              policy_name=AIM_POLICY)
+            runner.export_csv(f"{args.output_dir}/baseline_results.csv",
+                              policy_name=BASELINE_POLICY)
 
-            # --- Run Webster baseline for comparison ---
-            print("\n[main] Running Webster baseline — all 4 densities …")
-            baseline_results = [
-                runner.run_scenario(
-                    d, "Webster",
-                    request_handler=WebsterBaseline(DENSITY_SPAWN_RATES[d]).handle_request,
-                    # A signalised junction keeps its ordinary right-of-way
-                    # rules; only AIM replaces them.
-                    simulator_right_of_way=True,
-                )
-                for d in TrafficDensity
-            ]
-            runner.export_csv(f"{args.output_dir}/baseline_results.csv", policy_name="Webster")
-            exporter.add_results(baseline_results)
-
-            exporter.export_csv(f"{args.output_dir}/comparison.csv")
-            print("\n[main] === Comparison ===")
-            exporter.print_comparison()
         else:
-            print("[main] No run mode specified. Use --all or --density <level>.")
+            print("[main] No run mode specified. "
+                  "Use --all, --density <level>, --hour <H> or --peak-hour.")
+            return
     finally:
         runner.disconnect()
+
+    exporter.export_csv(f"{args.output_dir}/comparison.csv")
+    if exporter.has_summaries:
+        exporter.export_summary_csv(f"{args.output_dir}/summary.csv")
+        print("\n[main] === Comparison (mean +/- standard deviation) ===")
+        exporter.print_summary_comparison()
+    else:
+        print("\n[main] === Comparison ===")
+        exporter.print_comparison()
+
+    if args.plots:
+        write_plots(exporter, args.output_dir)
 
     print("\n[main] Done.")
 

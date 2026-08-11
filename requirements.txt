@@ -10,10 +10,10 @@ sumolib==1.27.1
 pytest==8.2.0
 pytest-cov==5.0.0
 
-# Data & analytics
-numpy==1.26.4
-pandas==2.2.2
-matplotlib==3.9.0      # for KPI plots
+# KPI figures. numpy arrives as a matplotlib dependency and is not imported
+# directly. pandas is deliberately absent: every CSV path uses the stdlib csv
+# module, so the analysis pipeline carries no dataframe dependency.
+matplotlib==3.11.1
 
 # Config
 PyYAML==6.0.1
