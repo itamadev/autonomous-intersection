@@ -1,8 +1,9 @@
 from __future__ import annotations
 import math
 from typing import List, Sequence, Tuple
-from ...state.tile_grid import TileGrid, TileTimePair
-from ...state.vehicle_state import VehicleState
+from src.state.tile_grid import TileGrid
+from src.state.tile_time_pair import TileTimePair
+from src.state.vehicle_state import VehicleState
 
 # Lateral clearance added to each side of the vehicle when sweeping the path.
 # Keeps two vehicles on adjacent, non-conflicting paths from being granted
@@ -153,7 +154,9 @@ class TrajectoryPlanner:
         samples: List[Tuple[float, float, Tuple[float, float], float]] = []
         travelled = 0.0
 
-        for (x0, y0), (x1, y1) in zip(path, path[1:]):
+        # Deliberately ragged: pairs each point with its successor, so the
+        # second sequence is one shorter and stops the walk at the last point.
+        for (x0, y0), (x1, y1) in zip(path, path[1:], strict=False):
             dx, dy = x1 - x0, y1 - y0
             segment_length = math.hypot(dx, dy)
             if segment_length == 0:

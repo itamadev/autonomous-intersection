@@ -1,7 +1,7 @@
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import List
-from ..state.tile_grid import TileTimePair
+from src.state.tile_time_pair import TileTimePair
 
 
 @dataclass

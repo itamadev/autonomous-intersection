@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import Dict, List
-from .i_sim_interface import ISimInterface
-from ..state.vehicle_state import VehicleState
+from src.sim_interface.i_sim_interface import ISimInterface
+from src.state.vehicle_state import VehicleState
 
 
 class WorldStateProvider:

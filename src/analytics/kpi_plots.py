@@ -124,7 +124,7 @@ def _set_headroom(ax, means: Sequence[float], spreads: Sequence[float]) -> None:
     or throughput is not a quantity that exists. Headroom above is needed so the
     value labels sit clear of the error bars.
     """
-    tallest = max((m + s for m, s in zip(means, spreads)), default=0.0)
+    tallest = max((m + s for m, s in zip(means, spreads, strict=True)), default=0.0)
     ax.set_ylim(0, tallest * 1.22 if tallest > 0 else 1.0)
 
 
@@ -161,7 +161,7 @@ def _clipped_error(means: Sequence[float], spreads: Sequence[float]):
     at all and the distribution is strongly skewed. Clipping the lower arm
     shows the same uncertainty without implying an impossible one.
     """
-    lower = [min(s, m) for m, s in zip(means, spreads)]
+    lower = [min(s, m) for m, s in zip(means, spreads, strict=True)]
     return [lower, list(spreads)]
 
 
@@ -173,7 +173,7 @@ def _label_bars(ax, bars, spreads, fmt: str) -> None:
     entire point of the figure, so a reader should not have to measure against
     the axis. Placed clear of the error bar so the two never overlap.
     """
-    for bar, spread in zip(bars, spreads):
+    for bar, spread in zip(bars, spreads, strict=True):
         height = bar.get_height()
         ax.annotate(
             fmt.format(height),
@@ -324,7 +324,7 @@ def write_all_plots(exporter, output_dir: str) -> List[str]:
         ),
         _paired_bar_figure(
             exporter, "throughput",
-            "AIM's throughput advantage widens as demand grows",
+            "AIM keeps scaling where the fixed signal degrades",
             f"Vehicles clearing a managed intersection per minute. {spread_note}",
             "Throughput (veh/min)", "{:.1f}",
             out / "throughput_comparison.png",

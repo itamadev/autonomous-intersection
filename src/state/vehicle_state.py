@@ -1,15 +1,9 @@
 from __future__ import annotations
-from dataclasses import dataclass, field
-from enum import Enum, auto
+from dataclasses import dataclass
 from typing import Optional
+from src.state.reservation_status import ReservationStatus
 
 
-class ReservationStatus(Enum):
-    IDLE        = auto()    # no intersection nearby
-    REQUESTING  = auto()    # request sent, awaiting response
-    GRANTED     = auto()    # traversing under a confirmed grant
-    DENIED      = auto()    # request denied, decelerating / retrying
-    CLEARING    = auto()    # inside intersection, completing traversal
 
 
 @dataclass

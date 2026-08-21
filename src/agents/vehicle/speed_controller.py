@@ -1,6 +1,6 @@
 from __future__ import annotations
 import math
-from ...sim_interface.i_sim_interface import ISimInterface
+from src.sim_interface.i_sim_interface import ISimInterface
 
 _DEFAULT_DECEL_RATE = 2.0   # m/s² — comfortable deceleration on denial
 _MIN_SPEED = 0.0            # m/s

@@ -1,8 +1,10 @@
 from __future__ import annotations
 from typing import Union
-from ..i_scheduling_policy import ISchedulingPolicy
-from ....protocol import ReservationRequest, ReservationGrant, ReservationDeny
-from ....state import ReservationTable
+from src.agents.intersection.i_scheduling_policy import ISchedulingPolicy
+from src.protocol.reservation_deny import ReservationDeny
+from src.protocol.reservation_grant import ReservationGrant
+from src.protocol.reservation_request import ReservationRequest
+from src.state.reservation_table import ReservationTable
 
 # Vehicle type ids that receive emergency priority
 EMERGENCY_BLUEPRINTS = {"emergency_ambulance", "emergency_firetruck"}

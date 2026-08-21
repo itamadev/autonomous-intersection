@@ -1,36 +1,12 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
+from src.network.intersection_node import IntersectionNode
+from src.network.road_segment import RoadSegment
 
 
-@dataclass(frozen=True)
-class IntersectionNode:
-    """
-    One physical intersection in the road network.
-
-    world_x, world_y: world coordinates of the intersection centre (metres).
-    intersection_id: unique string matching IntersectionManager.intersection_id.
-    lane_count: number of arms (4 for Town05 4-way intersections).
-    """
-    intersection_id: str
-    world_x: float
-    world_y: float
-    lane_count: int = 4
 
 
-@dataclass(frozen=True)
-class RoadSegment:
-    """
-    Directed edge between two intersections.
-
-    from_id / to_id: intersection_id values matching IntersectionNode.intersection_id.
-    length_m: road segment length in metres (used for routing cost and ETA estimation).
-    speed_limit_ms: speed limit on this segment in m/s.
-    """
-    from_id: str
-    to_id: str
-    length_m: float
-    speed_limit_ms: float = 8.0
 
 
 @dataclass

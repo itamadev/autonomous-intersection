@@ -1,7 +1,7 @@
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, List, Optional, Sequence, Tuple
-from ..state.vehicle_state import VehicleState
+from src.state.vehicle_state import VehicleState
 
 
 class ISimInterface(ABC):

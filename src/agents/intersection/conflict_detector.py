@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import List, Optional, Tuple
-from ...state.tile_grid import TileTimePair
-from ...state.reservation_table import ReservationTable
+from src.state.tile_time_pair import TileTimePair
+from src.state.reservation_table import ReservationTable
 
 
 class ConflictDetector:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 import heapq
 from typing import Dict, List, Optional
-from .topology import NetworkTopology
+from src.network.topology import NetworkTopology
 
 
 class IntersectionRouter:
@@ -26,6 +26,15 @@ class IntersectionRouter:
         Example:
             route("INT_01", "INT_03") → ["INT_01", "INT_02", "INT_03"]
         """
+        # An unknown endpoint is "no route", not a crash. Callers treat an
+        # empty path as unroutable already; letting a raw KeyError escape from
+        # the distance table would surface as an unrelated failure much later.
+        if (
+            origin_intersection_id not in self._topology.nodes
+            or destination_intersection_id not in self._topology.nodes
+        ):
+            return []
+
         if origin_intersection_id == destination_intersection_id:
             return [origin_intersection_id]
 

@@ -1,8 +1,10 @@
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Union
-from ...protocol import ReservationRequest, ReservationGrant, ReservationDeny
-from ...state import ReservationTable
+from src.protocol.reservation_deny import ReservationDeny
+from src.protocol.reservation_grant import ReservationGrant
+from src.protocol.reservation_request import ReservationRequest
+from src.state.reservation_table import ReservationTable
 
 
 class ISchedulingPolicy(ABC):

@@ -1,11 +1,11 @@
 from __future__ import annotations
 from typing import Any, Callable, Dict, Optional
-from ..agents.intersection.intersection_manager import IntersectionManager
-from ..agents.intersection.i_scheduling_policy import ISchedulingPolicy
-from ..agents.intersection.policies.fifo_policy import FIFOPolicy
-from .topology_loader import make_topology_loader
-from .router import IntersectionRouter
-from .intersection_network import IntersectionNetwork
+from src.agents.intersection.intersection_manager import IntersectionManager
+from src.agents.intersection.i_scheduling_policy import ISchedulingPolicy
+from src.agents.intersection.policies.fifo_policy import FIFOPolicy
+from src.network.topology_loader import make_topology_loader
+from src.network.router import IntersectionRouter
+from src.network.intersection_network import IntersectionNetwork
 
 
 class IntersectionNetworkFactory:

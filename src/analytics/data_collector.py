@@ -1,31 +1,17 @@
 from __future__ import annotations
-from dataclasses import dataclass, field
 from typing import List
-from ..protocol import ReservationGrant, ReservationDeny, ReservationCancel
+from src.protocol.reservation_cancel import ReservationCancel
+from src.protocol.reservation_deny import ReservationDeny
+from src.protocol.reservation_grant import ReservationGrant
+from src.analytics.deny_event import DenyEvent
+from src.analytics.grant_event import GrantEvent
+from src.analytics.throughput_snapshot import ThroughputSnapshot
 
 
-@dataclass
-class GrantEvent:
-    vehicle_id: str
-    intersection_id: str
-    sim_time: float
-    wait_time: float        # seconds from first request to grant
-    trajectory_length: int  # number of tiles reserved
 
 
-@dataclass
-class DenyEvent:
-    vehicle_id: str
-    intersection_id: str
-    sim_time: float
-    reason: str
 
 
-@dataclass
-class ThroughputSnapshot:
-    sim_time: float
-    intersection_id: str
-    vehicles_per_minute: float
 
 
 class DataCollector:
@@ -46,7 +32,7 @@ class DataCollector:
         # vehicle_id → sim_time of its first request for the current approach
         self._first_request_times: dict[str, float] = {}
 
-    def notify_request(self, request_id: str, vehicle_id: str, sim_time: float) -> None:
+    def notify_request(self, vehicle_id: str, sim_time: float) -> None:
         """
         Call when a ReservationRequest is sent.
 

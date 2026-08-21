@@ -1,9 +1,12 @@
 from __future__ import annotations
 from typing import Union
-from ..i_scheduling_policy import ISchedulingPolicy
-from ..conflict_detector import ConflictDetector
-from ....protocol import ReservationRequest, ReservationGrant, ReservationDeny, DenyReason
-from ....state import ReservationTable
+from src.agents.intersection.i_scheduling_policy import ISchedulingPolicy
+from src.agents.intersection.conflict_detector import ConflictDetector
+from src.protocol.deny_reason import DenyReason
+from src.protocol.reservation_deny import ReservationDeny
+from src.protocol.reservation_grant import ReservationGrant
+from src.protocol.reservation_request import ReservationRequest
+from src.state.reservation_table import ReservationTable
 
 _RETRY_BUFFER_SECONDS = 1.0     # how far ahead to push the retry window on denial
 

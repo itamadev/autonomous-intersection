@@ -2,7 +2,8 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 from typing import Dict, List
-from .metrics_aggregator import ScenarioMetrics, ScenarioSummary
+from src.analytics.scenario_metrics import ScenarioMetrics
+from src.analytics.scenario_summary import ScenarioSummary
 
 
 # Density levels print in increasing-demand order rather than alphabetically, so

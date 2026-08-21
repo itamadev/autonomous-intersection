@@ -3,16 +3,9 @@ import csv
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List
+from src.state.hourly_volume import HourlyVolume
 
 
-@dataclass
-class HourlyVolume:
-    hour: int           # 0-23
-    vehicles_per_hour: int
-
-    def spawn_rate(self) -> float:
-        """Vehicles per second — used to set the spawn interval."""
-        return self.vehicles_per_hour / 3600.0
 
 
 @dataclass
@@ -55,4 +48,16 @@ class TrafficVolumeConfig:
         return self._by_hour[hour].spawn_rate()
 
     def peak_hour(self) -> HourlyVolume:
+        """
+        The busiest hour on record.
+
+        Raises:
+            ValueError: if no volumes are loaded. An empty dataset is a missing
+                        input file, not a day with no traffic, and max()'s own
+                        message says nothing about traffic data.
+        """
+        if not self.volumes:
+            raise ValueError(
+                "No traffic volumes loaded — cannot determine the peak hour."
+            )
         return max(self.volumes, key=lambda v: v.vehicles_per_hour)

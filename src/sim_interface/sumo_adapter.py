@@ -5,8 +5,8 @@ import shutil
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .i_sim_interface import ISimInterface
-from ..state.vehicle_state import VehicleState
+from src.sim_interface.i_sim_interface import ISimInterface
+from src.state.vehicle_state import VehicleState
 
 try:
     import traci
