@@ -1,7 +1,9 @@
 from __future__ import annotations
-import zlib
 from typing import Union
-from ..protocol import ReservationRequest, ReservationGrant, ReservationDeny, DenyReason
+from src.protocol.deny_reason import DenyReason
+from src.protocol.reservation_deny import ReservationDeny
+from src.protocol.reservation_grant import ReservationGrant
+from src.protocol.reservation_request import ReservationRequest
 
 
 class WebsterBaseline:
@@ -38,6 +40,9 @@ class WebsterBaseline:
             spawn_rate: Vehicles per second for this density level.
                         Used to compute Y (critical flow ratio).
         """
+        if spawn_rate < 0:
+            raise ValueError(f"spawn_rate cannot be negative, got {spawn_rate}.")
+
         vehicles_per_hour = spawn_rate * 3600.0
         L = self._LOST_TIME_PER_PHASE * self._NUM_PHASES
         critical_flow_per_phase = vehicles_per_hour / self._NUM_PHASES
@@ -55,12 +60,9 @@ class WebsterBaseline:
         """
         Simulate a fixed-signal response.
 
-        Phase assignment: the vehicle's approach road determines which phase
-        gives it a green light, so every vehicle queued on the same arm shares
-        one phase and the whole queue discharges together, as at a real signal.
-        Keying the phase off the vehicle instead would give consecutive cars in
-        one lane different greens, and the lead car would hold the rest on red
-        until the lane deadlocked.
+        Phase assignment is geometric: the vehicle's direction of travel picks
+        the phase, so all four phases serve one compass direction each and the
+        whole queue on an arm discharges together, as at a real signal.
 
         Current phase is derived from (current_time mod cycle_length).
 
@@ -70,7 +72,7 @@ class WebsterBaseline:
         phase_time = current_time % self._cycle_length
         phase_index = int(phase_time / self._green_duration) % self._NUM_PHASES
 
-        vehicle_phase = self.phase_for(request.approach_id or request.vehicle_id)
+        vehicle_phase = self.phase_for_bearing(request.approach_bearing)
         is_green = (phase_index == vehicle_phase)
 
         if is_green:
@@ -101,23 +103,37 @@ class WebsterBaseline:
             intersection_id="SIGNAL",
         )
 
-    def phase_for(self, approach_id: str) -> int:
+    def phase_for_bearing(self, bearing_degrees: float) -> int:
         """
-        Index of the signal phase that greens the given approach.
+        Index of the signal phase that greens a vehicle travelling on this
+        bearing (degrees, 0 = North, increasing clockwise).
 
-        Uses CRC32 rather than the builtin hash(): Python randomises string
-        hashing per interpreter run, which would hand each approach a different
-        phase on every execution and make baseline results irreproducible.
-        """
-        return zlib.crc32(approach_id.encode()) % self._NUM_PHASES
+        The compass is split into four quadrants — northbound, eastbound,
+        southbound, westbound — one per phase. This is split phasing: each arm
+        of a junction is served alone, so no two conflicting movements are ever
+        green together.
 
-    def green_window_start(self, approach_id: str) -> float:
+        Geometry, rather than an identifier hash, is what makes this correct.
+        Hashing an approach id distributes arms over phases at random: crossing
+        arms land in the same phase and are greened simultaneously, while other
+        phases green nothing and discharge no traffic at all. A signal has to
+        partition a junction's arms, and only the arms' directions determine
+        that partition.
+
+        Keying on direction rather than on road identity also means the same
+        movement is green at every junction at once — a coordinated green wave,
+        which is how a real arterial is timed.
         """
-        Seconds into a cycle at which the given approach turns green.
+        quadrant = ((bearing_degrees + 45.0) % 360.0) / 90.0
+        return int(quadrant) % self._NUM_PHASES
+
+    def green_window_start(self, bearing_degrees: float) -> float:
+        """
+        Seconds into a cycle at which a vehicle on this bearing turns green.
         Exposed so callers and tests can reason about the signal without
         duplicating the phase arithmetic.
         """
-        return self.phase_for(approach_id) * self._green_duration
+        return self.phase_for_bearing(bearing_degrees) * self._green_duration
 
     @property
     def cycle_length(self) -> float:

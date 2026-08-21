@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import Dict, List, Optional, Sequence, Tuple
-from .i_sim_interface import ISimInterface
-from ..state.vehicle_state import VehicleState
+from src.sim_interface.i_sim_interface import ISimInterface
+from src.state.vehicle_state import VehicleState
 
 
 class SimMock(ISimInterface):
@@ -54,29 +54,38 @@ class SimMock(ISimInterface):
     # routes.rou.xml. A vehicle placed anywhere else would be routed from one
     # intersection while standing next to another, and would never come within
     # approach distance of the junction it is supposed to be negotiating for.
+    # (x, y, bearing, road_id) per approach, in the order VehicleSpawner cycles
+    # them. Coordinates match VehicleSpawner's routing points, bearings and road
+    # ids match the SUMO network's edges, so index N describes the same physical
+    # approach in the mock as in a live run.
+    #
+    # Bearing and road id are not decoration. A controller that greens one
+    # direction at a time reads the bearing; reporting a single constant for
+    # every vehicle collapses such a controller onto one phase and makes a mock
+    # run measure something the live run never does.
     APPROACH_ENTRY_POINTS = (
-        (-50.0,   0.0),   # 0: west  -> INT_01
-        (150.0,   0.0),   # 1: east  -> INT_02
-        (150.0, 100.0),   # 2: east  -> INT_03
-        (-50.0, 100.0),   # 3: west  -> INT_04
-        (0.0,   -50.0),   # 4: south -> INT_01
-        (0.0,   150.0),   # 5: north -> INT_04
-        (100.0, -50.0),   # 6: south -> INT_02
-        (100.0, 150.0),   # 7: north -> INT_03
+        (-50.0,   0.0,  90.0, "W1_INT_01"),   # 0: from west,  heading east
+        (150.0,   0.0, 270.0, "E2_INT_02"),   # 1: from east,  heading west
+        (150.0, 100.0, 270.0, "E3_INT_03"),   # 2: from east,  heading west
+        (-50.0, 100.0,  90.0, "W4_INT_04"),   # 3: from west,  heading east
+        (0.0,   -50.0,   0.0, "S1_INT_01"),   # 4: from south, heading north
+        (0.0,   150.0, 180.0, "N4_INT_04"),   # 5: from north, heading south
+        (100.0, -50.0,   0.0, "S2_INT_02"),   # 6: from south, heading north
+        (100.0, 150.0, 180.0, "N3_INT_03"),   # 7: from north, heading south
     )
 
     def spawn_vehicle(self, blueprint_id: str, spawn_point_index: int) -> str:
         vehicle_id = f"mock_vehicle_{self._spawn_counter}"
         self._spawn_counter += 1
-        x, y = self.APPROACH_ENTRY_POINTS[
+        x, y, bearing, road_id = self.APPROACH_ENTRY_POINTS[
             spawn_point_index % len(self.APPROACH_ENTRY_POINTS)
         ]
         self._states[vehicle_id] = VehicleState(
             vehicle_id=vehicle_id,
             x=x, y=y, z=0.0,
             speed=0.0,
-            heading=0.0,
-            road_id="road_0",
+            heading=bearing,
+            road_id=road_id,
         )
         return vehicle_id
 
