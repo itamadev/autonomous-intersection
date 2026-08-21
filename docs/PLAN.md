@@ -77,7 +77,7 @@ These components have no simulator dependency and are fully built and tested.
 ### 1.3 Test Coverage ✅ COMPLETE
 
 Target was ≥ 80% on all non-simulator code.
-**Current: 316 tests passing, 95% statement coverage.**
+**Current: 386 tests passing, 95% statement coverage.**
 
 | Test file | Status | What it covers |
 |---|---|---|
@@ -245,7 +245,7 @@ Written up in [RESULTS.md](RESULTS.md).
 - [x] `--hour N` and `--peak-hour` on `main.py`
 - [x] AIM and baseline at 17:00 (1050 veh/hr) → `results/peak_hour_results.csv`
 
-Result: **8.9 vs 6.1 veh/min (1.46×) at 0.57s vs 4.86s mean wait.** The
+Result: **9.0 vs 4.8 veh/min (1.89×) at 0.57s vs 5.60s mean wait.** The
 real-traffic claim is now exercised rather than asserted.
 
 #### 2.9b Repeat runs ✅
@@ -263,20 +263,22 @@ real-traffic claim is now exercised rather than asserted.
 [RESULTS.md](RESULTS.md) covers the headline table, the analysis, the
 peak-hour replay, and a threats-to-validity section. Findings:
 
-- AIM cuts mean wait **9–31×** and its *worst case* beats the baseline's *average*.
-  Most of the delay a signal imposes is not caused by traffic.
-- The throughput advantage **widens with demand**, 1.42× → 2.18×.
+- AIM cuts mean wait **10–28×**, and at every demand level its *worst case* beats
+  the baseline's *average*. Most of the delay a signal imposes is not caused by
+  traffic: a sixfold rise in demand raises the baseline's wait by only about half.
+- AIM moves **1.7–3.3×** as many vehicles, the gap widest at saturation where the
+  signal's throughput *falls* rather than plateaus.
 - Denial rate rises monotonically to 13.1% but does not approach a ceiling — at
   high demand the binding constraint is road capacity, not the scheduler.
 - **Zero collisions in 26 runs**, with the simulator's right-of-way disabled; a
   control run without the protocol does collide.
-- The saturated baseline never reaches steady state (occupancy grows 16 → 49
+- The saturated baseline never reaches steady state (occupancy grows 19 → 84
   vehicles), so its measured throughput overstates what it can sustain.
 
 ### 2.10 Missing Unit Tests ✅
 
 All four written, plus five further files covering the new SUMO components.
-316 tests, 95% coverage.
+386 tests, 95% coverage.
 
 ---
 
@@ -294,7 +296,7 @@ it, plus one outstanding course requirement.
 | Design document | ✅ | [ARCHITECTURE.md](ARCHITECTURE.md) — layers, components, design decisions, edge cases |
 | Evaluation & analysis | ✅ | [RESULTS.md](RESULTS.md) — method, findings, threats to validity |
 | README / how to run | ✅ | [../README.md](../README.md) |
-| Code | ✅ | 316 tests, 95% coverage, SOLID-compliant |
+| Code | ✅ | 386 tests, 95% coverage, SOLID-compliant |
 | Results folder | ✅ | `results/` — 4 CSVs + 4 KPI figures |
 | Presentation deck | ⬜ | see 3.2 |
 | Kanban board | ⬜ | see 3.4 |
@@ -384,7 +386,7 @@ August 31         →   Final submission deadline
 
 **Current state:** the study is finished and written up. The system runs the full
 experiment on live SUMO, reports every figure as a mean over repeated runs with its
-spread, replays observed peak-hour demand, and produces its own figures. 316 tests at
+spread, replays observed peak-hour demand, and produces its own figures. 386 tests at
 95% coverage.
 
 **No implementation work remains.** Phase 3 is presentation and course admin: build a
@@ -404,7 +406,7 @@ in RESULTS §4 rather than left for a reader to notice.
 | Protocol layer (all 4 message types) | ✅ |
 | ReservationTable + ConflictDetector | ✅ |
 | FIFOPolicy + IntersectionManager | ✅ |
-| Full test suite (316 tests, 95% coverage) | ✅ |
+| Full test suite (386 tests, 95% coverage) | ✅ |
 | IntersectionNetwork logic | ✅ |
 | ScenarioRunner | ✅ |
 | MetricsAggregator | ✅ |

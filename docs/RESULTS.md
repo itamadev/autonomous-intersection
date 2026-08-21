@@ -33,14 +33,14 @@ All figures are mean ± 1 SD over 3 runs.
 
 | Demand | Controller | Mean wait (s) | P95 wait (s) | Throughput (veh/min) | Denial rate | Collisions |
 |---|---|---|---|---|---|---|
-| Light (200/hr) | AIM | **0.14 ± 0.25** | **1.57 ± 2.71** | **2.0 ± 0.2** | 3.4% ± 5.9% | 0 |
-| | Baseline | 4.50 ± 0.90 | 12.42 ± 0.67 | 1.4 ± 0.6 | 40.8% ± 3.7% | 0 |
-| Moderate (500/hr) | AIM | **0.21 ± 0.07** | **1.20 ± 2.08** | **4.6 ± 0.3** | 5.2% ± 1.9% | 0 |
-| | Baseline | 4.69 ± 0.19 | 12.83 ± 0.20 | 3.0 ± 0.7 | 37.7% ± 1.8% | 0 |
-| Heavy (900/hr) | AIM | **0.38 ± 0.06** | **4.12 ± 0.52** | **8.1 ± 0.5** | 8.6% ± 1.1% | 0 |
-| | Baseline | 4.73 ± 0.11 | 14.08 ± 0.18 | 4.0 ± 1.5 | 33.5% ± 2.7% | 0 |
-| Saturated (1200/hr) | AIM | **0.57 ± 0.05** | **4.43 ± 0.46** | **9.9 ± 1.0** | 13.1% ± 1.0% | 0 |
-| | Baseline | 5.23 ± 0.16 | 15.03 ± 0.12 | 4.6 ± 1.6 | 33.8% ± 0.5% | 0 |
+| Light (200/hr) | AIM | **0.14 ± 0.25** | **1.57 ± 2.71** | **2.1 ± 0.2** | 3.4% ± 5.9% | 0 |
+| | Baseline | 4.06 ± 0.13 | 12.40 ± 0.00 | 1.1 ± 0.2 | 32.4% ± 1.5% | 0 |
+| Moderate (500/hr) | AIM | **0.23 ± 0.07** | **2.40 ± 2.08** | **4.5 ± 0.3** | 5.3% ± 2.1% | 0 |
+| | Baseline | 6.16 ± 1.20 | 12.93 ± 0.12 | 2.7 ± 1.1 | 40.3% ± 4.0% | 0 |
+| Heavy (900/hr) | AIM | **0.38 ± 0.00** | **4.40 ± 0.52** | **8.0 ± 0.4** | 8.8% ± 0.9% | 0 |
+| | Baseline | 5.55 ± 0.11 | 14.15 ± 0.00 | 4.4 ± 1.1 | 35.2% ± 0.6% | 0 |
+| Saturated (1200/hr) | AIM | **0.59 ± 0.08** | **4.27 ± 0.40** | **9.8 ± 1.0** | 13.5% ± 1.6% | 0 |
+| | Baseline | 5.54 ± 0.40 | 15.17 ± 0.12 | 3.0 ± 1.0 | 32.8% ± 1.3% | 0 |
 
 Figures: `wait_time_comparison.png`, `throughput_comparison.png`,
 `p95_wait_comparison.png`, `denial_rate_by_density.png`.
@@ -51,17 +51,19 @@ Figures: `wait_time_comparison.png`, `throughput_comparison.png`,
 
 ### 3.1 AIM removes waiting rather than reducing it
 
-AIM's mean wait is 0.14–0.57 s across the whole demand range against the
-baseline's 4.50–5.23 s — a reduction of **9× to 31×** (89–97%). The gap is far larger than
-the run-to-run spread at every level, so it is not an artefact of sampling.
+AIM's mean wait is 0.14–0.59 s across the whole demand range against the
+baseline's 4.06–6.16 s — a reduction of **10× to 28×** (89–96%). The gap is far
+larger than the run-to-run spread at every level, so it is not an artefact of
+sampling.
 
 The mechanism is structural rather than a matter of tuning. A fixed signal holds
-an approach on red whether or not anything conflicting is present, so a vehicle's
-expected wait is roughly half the red phase regardless of demand — which is
-exactly what the flat baseline column shows (4.50 s at 200 veh/hr, 5.23 s at
-1200 veh/hr; the signal is nearly as costly when the junction is empty as when it
-is busy). AIM only ever delays a vehicle when a genuine conflict exists, so at
-low demand it delays almost nobody.
+an approach on red whether or not anything conflicting is present, so much of a
+vehicle's expected wait is set by the cycle rather than by the traffic. The
+baseline column bears this out: a **sixfold** increase in demand raises its mean
+wait by only about half, from 4.06 s to 5.54 s (peaking at 6.16 s at moderate
+demand). The signal is already most of the way to its full cost when the junction
+is nearly empty. AIM only ever delays a vehicle when a genuine conflict exists, so
+at low demand it delays almost nobody.
 
 This is the clearest single finding: **most of the delay a traffic signal imposes
 is not caused by traffic.**
@@ -70,24 +72,33 @@ is not caused by traffic.**
 
 | Demand | AIM | Baseline | Ratio |
 |---|---|---|---|
-| Light | 2.0 | 1.4 | 1.42× |
-| Moderate | 4.6 | 3.0 | 1.52× |
-| Heavy | 8.1 | 4.0 | 2.02× |
-| Saturated | 9.9 | 4.6 | 2.18× |
+| Light | 2.1 | 1.1 | 1.88× |
+| Moderate | 4.5 | 2.7 | 1.66× |
+| Heavy | 8.0 | 4.4 | 1.81× |
+| Saturated | 9.8 | 3.0 | 3.31× |
 
 (Ratios are computed from the unrounded means, so they differ slightly from
 dividing the displayed columns.)
 
-AIM's throughput tracks demand almost linearly (2.0 → 9.9 veh/min for a 6×
-increase in demand) while the baseline flattens out above Heavy — 4.0 → 4.6
-veh/min for the last 33% of added demand. The signal reaches its discharge
-capacity and the surplus becomes queue; AIM has not reached its own limit within
-the range tested.
+AIM moves between 1.7 and 3.3 times as many vehicles at every demand level, and
+its advantage is by far the largest at saturation.
 
-Two supporting observations. First, the baseline's throughput spread grows with
-demand (±0.6 at Light to ±1.6 at Saturated) while AIM's stays tight — a saturating
-signal is not just slower but less predictable, because outcomes start depending
-on how a queue happens to form.
+The progression is **not** monotonic — it dips at moderate demand before rising
+sharply — and the middle of the range should not be over-read: the baseline's
+throughput spread there is ±1.1 on a mean of 2.7, so the ordering of the three
+lower points is inside the noise. What the data supports is the shape at the two
+ends, not a smooth trend between them.
+
+The end that matters is saturation. AIM's throughput tracks demand almost linearly
+across a sixfold increase (2.1 → 9.8 veh/min) while the baseline peaks at heavy
+demand and then *falls* — 4.4 → 3.0 veh/min as demand rises by a further third.
+A signal past its capacity does not plateau, it degrades: queues block the
+junction and discharge less than the same signal managed under lighter load.
+
+Two supporting observations. First, the baseline's throughput spread is wide
+wherever it is congested (±1.1 at both moderate and heavy demand) while AIM's
+stays tight — a saturating signal is not just slower but less predictable,
+because outcomes start depending on how a queue happens to form.
 
 Second, and more revealing, the number of vehicles occupying the network at
 saturated demand, sampled every 50 simulated seconds:
@@ -95,18 +106,19 @@ saturated demand, sampled every 50 simulated seconds:
 | t (s) | 50 | 100 | 150 | 200 | 250 | 300 |
 |---|---|---|---|---|---|---|
 | AIM | 6 | 3 | 7 | 3 | 0 | 3 |
-| Baseline | 16 | 18 | 34 | 39 | 46 | 49 |
+| Baseline | 19 | 24 | 45 | 58 | 71 | 84 |
 
 AIM is in steady state: vehicles arrive and clear at the same rate, so occupancy
 oscillates around a handful and periodically empties. The baseline is not — its
-occupancy grows monotonically and had not levelled off when the run ended. Its
-4.6 veh/min is therefore the rate at which it was draining a growing backlog, not
-a sustainable throughput, and the true gap at 1200 veh/hr is worse than the ratio
-above suggests. Reproduce with the vehicle-count trace described in §6.
+occupancy grows without bound and had not levelled off when the run ended, ending
+the run with 84 vehicles still queued. Its 3.0 veh/min is therefore the rate at
+which it was draining a growing backlog, not a sustainable throughput, and the
+true gap at 1200 veh/hr is worse than the 3.3× ratio above suggests. Reproduce
+with the vehicle-count trace described in §6.
 
 ### 3.3 Denial rate rises, but the protocol is not the bottleneck
 
-AIM's denial rate climbs monotonically — 3.4% → 5.2% → 8.6% → 13.1% — which is
+AIM's denial rate climbs monotonically — 3.4% → 5.3% → 8.8% → 13.5% — which is
 the expected signature of rising contention for the same tile space.
 
 The important observation is what it does *not* do: at 1200 veh/hr, six times the
@@ -125,10 +137,18 @@ it at that point; the figures clip the lower error bar at zero for this reason.
 ### 3.4 Worst-case waits, not just averages
 
 Averages can conceal a bad tail, so P95 matters independently. AIM's P95 is
-1.2–4.4 s against the baseline's 12.4–15.0 s: the **worst-case** wait under AIM is
-still shorter than the baseline's *average*. A driver's experience of an
-intersection is dominated by its bad days, and AIM's bad day is better than the
-signal's typical one.
+1.6–4.4 s against the baseline's 12.4–15.2 s. At **every** demand level AIM's
+worst-case wait is shorter than the baseline's *average* one:
+
+| Demand | AIM P95 | Baseline mean |
+|---|---|---|
+| Light | 1.57 s | 4.06 s |
+| Moderate | 2.40 s | 6.16 s |
+| Heavy | 4.40 s | 5.55 s |
+| Saturated | 4.27 s | 5.54 s |
+
+A driver's experience of an intersection is dominated by its bad days, and AIM's
+bad day is better than the signal's typical one.
 
 AIM's P95 spread at low demand is large (±2.7 s at Light) for the same
 small-numbers reason as the denial rate — with few denials, whether the 95th
@@ -164,11 +184,11 @@ Replaying the busiest hour in the traffic dataset (17:00, 1050 veh/hr):
 
 | Controller | Mean wait | P95 wait | Throughput | Denial rate | Collisions |
 |---|---|---|---|---|---|
-| AIM | 0.57 s | 3.80 s | 8.9 veh/min | 13.2% | 0 |
-| Baseline | 4.86 s | 14.55 s | 6.1 veh/min | 33.7% | 0 |
+| AIM | 0.57 s | 3.80 s | 9.0 veh/min | 13.2% | 0 |
+| Baseline | 5.60 s | 14.60 s | 4.8 veh/min | 33.5% | 0 |
 
-At the demand this junction actually sees at its busiest, AIM delivers **1.47×
-the throughput at 8.6× less delay**. The values sit between the Heavy and
+At the demand this junction actually sees at its busiest, AIM delivers **1.89×
+the throughput at 9.9× less delay**. The values sit between the Heavy and
 Saturated rows, as the 1050 veh/hr demand implies, which is a useful consistency
 check on the sweep.
 
@@ -214,15 +234,17 @@ arrival-tolerance window is a tuned quantity.
 ## 5. Conclusion
 
 Across a 6× range of demand, reservation-based intersection management delivered
-9–31× lower mean wait, 1.4–2.2× higher throughput, and a worst-case delay shorter
-than the fixed signal's average — with no collisions, in a network where the
-simulator's own right-of-way rules were switched off and only the protocol
-prevented them.
+10–28× lower mean wait, 1.7–3.3× higher throughput, and — at every demand level —
+a worst-case delay shorter than the fixed signal's average. No collisions
+occurred, in a network where the simulator's own right-of-way rules were switched
+off and only the protocol prevented them.
 
-The advantage grows with demand: a fixed signal spends capacity on cycling through
-phases whether or not there is traffic to serve, and that cost is worst precisely
-when capacity matters most. At the junction's real observed peak, AIM moved 1.47×
-the vehicles at a fraction of the delay.
+Two things drive the result. A fixed signal spends capacity cycling through phases
+whether or not there is traffic to serve, so most of its delay is present even at
+low demand. And past its capacity it does not merely plateau — its throughput
+falls as queues block the junction, which is why the largest gap, 3.3×, appears at
+saturation. At the junction's real observed peak, AIM moved 1.89× the vehicles at
+a tenth of the delay.
 
 The result holds within the stated assumptions — fully-connected homogeneous
 traffic on one network geometry — and the most valuable next step would be to relax
