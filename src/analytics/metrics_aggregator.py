@@ -1,68 +1,14 @@
 from __future__ import annotations
+import math
 import statistics
-from dataclasses import dataclass
 from typing import List
-from .data_collector import DataCollector
+from src.analytics.data_collector import DataCollector
+from src.analytics.scenario_metrics import ScenarioMetrics
+from src.analytics.scenario_summary import ScenarioSummary
 
 
-@dataclass
-class ScenarioMetrics:
-    scenario_name: str
-    policy_name: str
-    total_grants: int
-    total_denials: int
-    denial_rate: float
-    mean_wait_time: float
-    p95_wait_time: float
-    mean_throughput_vpm: float
-    total_cancellations: int
-    total_collisions: int = 0
-
-    def __str__(self) -> str:
-        return (
-            f"[{self.scenario_name} | {self.policy_name}]\n"
-            f"  Grants: {self.total_grants}  Denials: {self.total_denials}  "
-            f"Denial rate: {self.denial_rate:.1%}\n"
-            f"  Wait time — mean: {self.mean_wait_time:.2f}s  P95: {self.p95_wait_time:.2f}s\n"
-            f"  Throughput: {self.mean_throughput_vpm:.1f} veh/min\n"
-            f"  Cancellations: {self.total_cancellations}\n"
-            f"  Collisions: {self.total_collisions}"
-        )
 
 
-@dataclass
-class ScenarioSummary:
-    """
-    One scenario's KPIs across repeated runs, as mean and spread.
-
-    Separate from ScenarioMetrics rather than an extension of it, because the two
-    answer different questions: ScenarioMetrics is what happened in one run,
-    ScenarioSummary is what the scenario does. Conflating them would let a single
-    run be reported as though its spread were known.
-    """
-    scenario_name: str
-    policy_name: str
-    repeats: int
-    mean_wait_time: float
-    std_wait_time: float
-    mean_p95_wait_time: float
-    std_p95_wait_time: float
-    mean_throughput_vpm: float
-    std_throughput_vpm: float
-    mean_denial_rate: float
-    std_denial_rate: float
-    mean_grants: float
-    total_collisions: int
-
-    def __str__(self) -> str:
-        return (
-            f"[{self.scenario_name} | {self.policy_name}]  (n={self.repeats})\n"
-            f"  Wait time — mean: {self.mean_wait_time:.2f} ± {self.std_wait_time:.2f}s  "
-            f"P95: {self.mean_p95_wait_time:.2f} ± {self.std_p95_wait_time:.2f}s\n"
-            f"  Throughput: {self.mean_throughput_vpm:.1f} ± {self.std_throughput_vpm:.1f} veh/min\n"
-            f"  Denial rate: {self.mean_denial_rate:.1%} ± {self.std_denial_rate:.1%}\n"
-            f"  Collisions: {self.total_collisions}"
-        )
 
 
 class MetricsAggregator:
@@ -142,8 +88,18 @@ class MetricsAggregator:
 
     @staticmethod
     def _percentile(data: List[float], pct: int) -> float:
+        """
+        Nearest-rank percentile: the smallest value at or above which `pct` of
+        the data sits.
+
+        Rank is ceil(n * pct/100), converted to a 0-based index. Truncating
+        instead overshoots by one whenever n * pct/100 lands exactly on an
+        integer — with 20 samples the "95th percentile" would return the
+        maximum, reporting the single worst vehicle as though it were the tail.
+        """
         if not data:
             return 0.0
         sorted_data = sorted(data)
-        index = int(len(sorted_data) * pct / 100)
-        return sorted_data[min(index, len(sorted_data) - 1)]
+        rank = math.ceil(len(sorted_data) * pct / 100.0)
+        index = max(0, min(rank - 1, len(sorted_data) - 1))
+        return sorted_data[index]

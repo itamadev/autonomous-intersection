@@ -1,14 +1,17 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Callable, Optional
-from .trajectory_planner import TrajectoryPlanner
-from .speed_controller import SpeedController
-from ...sim_interface.i_sim_interface import ISimInterface
-from ...agents.intersection.intersection_manager import IntersectionManager
-from ...protocol import ReservationGrant, ReservationDeny, ReservationCancel
-from ...state.vehicle_state import VehicleState, ReservationStatus
+from src.agents.vehicle.trajectory_planner import TrajectoryPlanner
+from src.agents.vehicle.speed_controller import SpeedController
+from src.sim_interface.i_sim_interface import ISimInterface
+from src.agents.intersection.intersection_manager import IntersectionManager
+from src.protocol.reservation_cancel import ReservationCancel
+from src.protocol.reservation_deny import ReservationDeny
+from src.protocol.reservation_grant import ReservationGrant
+from src.state.reservation_status import ReservationStatus
+from src.state.vehicle_state import VehicleState
 
 if TYPE_CHECKING:
-    from ...network.intersection_network import IntersectionNetwork
+    from src.network.intersection_network import IntersectionNetwork
 
 
 _APPROACH_DISTANCE_M = 50.0     # metres: start reservation process at this distance
@@ -213,6 +216,21 @@ class VehicleAgent:
     # ------------------------------------------------------------------
     # Protocol callbacks (called by IntersectionManager responses)
     # ------------------------------------------------------------------
+
+    def set_target_manager(self, manager: IntersectionManager) -> None:
+        """
+        Record which manager this agent is negotiating with.
+
+        Called when a request is dispatched, which is the only moment the target
+        is reliably known. Relying on _handle_idle to set it leaves it unset for
+        a vehicle's first junction: the runner issues the request before the
+        agent ticks, so a vehicle that starts within approach distance — every
+        vehicle on this network, whose entry roads are shorter than the approach
+        distance — leaves IDLE without _handle_idle ever running. Cancellation
+        then silently does nothing, and a late vehicle holds tiles it cannot use
+        until they expire.
+        """
+        self._target_manager = manager
 
     def on_grant(self, grant: ReservationGrant) -> None:
         self._current_grant = grant

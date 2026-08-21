@@ -1,7 +1,7 @@
 from __future__ import annotations
 import threading
 from typing import Dict, List, Optional, Set
-from .tile_grid import TileTimePair
+from src.state.tile_time_pair import TileTimePair
 
 
 class ReservationTable:
@@ -69,13 +69,32 @@ class ReservationTable:
             return len(slots)
 
     def release_expired(self, current_timestep: int) -> int:
-        """Purge all slots whose timestep is in the past. Returns count freed."""
+        """
+        Purge all slots whose timestep is in the past. Returns count freed.
+
+        A vehicle left holding no slots is dropped from the index entirely.
+        Keeping its empty entry would make vehicles() report vehicles that hold
+        nothing, and would grow the index without bound over a long run, since
+        nothing else ever removes an entry that release() did not.
+        """
         with self._lock:
             expired = [p for p in self._table if p.timestep < current_timestep]
+            touched = set()
             for pair in expired:
                 vehicle_id = self._table.pop(pair)
                 self._vehicle_slots.get(vehicle_id, set()).discard(pair)
+                touched.add(vehicle_id)
+
+            for vehicle_id in touched:
+                if not self._vehicle_slots.get(vehicle_id):
+                    self._vehicle_slots.pop(vehicle_id, None)
             return len(expired)
+
+    def clear(self) -> None:
+        """Drop every reservation. Used when resetting between scenario runs."""
+        with self._lock:
+            self._table.clear()
+            self._vehicle_slots.clear()
 
     # ------------------------------------------------------------------
     # Diagnostics

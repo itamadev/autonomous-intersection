@@ -1,36 +1,32 @@
 from __future__ import annotations
 import csv
-from enum import Enum, auto
 from typing import Callable, Dict, List, Optional, Union
-from .data_collector import DataCollector
-from .metrics_aggregator import MetricsAggregator, ScenarioMetrics, ScenarioSummary
-from .simulation_driver import ISimulationDriver, MockDriver
-from .vehicle_spawner import VehicleSpawner
-from ..sim_interface.i_sim_interface import ISimInterface
-from ..sim_interface.world_state_provider import WorldStateProvider
-from ..network.intersection_network import IntersectionNetwork
-from ..agents.vehicle.vehicle_agent import VehicleAgent
-from ..agents.vehicle.trajectory_planner import TrajectoryPlanner
-from ..agents.vehicle.speed_controller import SpeedController
-from ..protocol import ReservationRequest, ReservationGrant, ReservationDeny
-from ..state.tile_grid import TileGrid
-from ..state.traffic_volume_config import TrafficVolumeConfig
-from ..state.vehicle_state import VehicleState, ReservationStatus
+from src.analytics.data_collector import DataCollector
+from src.analytics.metrics_aggregator import MetricsAggregator
+from src.analytics.scenario_metrics import ScenarioMetrics
+from src.analytics.scenario_summary import ScenarioSummary
+from src.analytics.mock_driver import MockDriver
+from src.analytics.simulation_driver import ISimulationDriver
+from src.analytics.vehicle_spawner import VehicleSpawner
+from src.sim_interface.i_sim_interface import ISimInterface
+from src.sim_interface.world_state_provider import WorldStateProvider
+from src.network.intersection_network import IntersectionNetwork
+from src.agents.vehicle.vehicle_agent import VehicleAgent
+from src.agents.vehicle.trajectory_planner import TrajectoryPlanner
+from src.agents.vehicle.speed_controller import SpeedController
+from src.protocol.reservation_deny import ReservationDeny
+from src.protocol.reservation_grant import ReservationGrant
+from src.protocol.reservation_request import ReservationRequest
+from src.state.tile_grid import TileGrid
+from src.state.traffic_volume_config import TrafficVolumeConfig
+from src.state.reservation_status import ReservationStatus
+from src.state.vehicle_state import VehicleState
+from src.analytics.traffic_density import DENSITY_SPAWN_RATES, TrafficDensity
+from src.config.simulation_config import SimulationConfig
 
 
-class TrafficDensity(Enum):
-    LIGHT      = auto()   # ~200 vehicles/hour
-    MODERATE   = auto()   # ~500 vehicles/hour
-    HEAVY      = auto()   # ~900 vehicles/hour
-    SATURATED  = auto()   # ~1200+ vehicles/hour
 
 
-DENSITY_SPAWN_RATES: Dict[TrafficDensity, float] = {
-    TrafficDensity.LIGHT:     200 / 3600,
-    TrafficDensity.MODERATE:  500 / 3600,
-    TrafficDensity.HEAVY:     900 / 3600,
-    TrafficDensity.SATURATED: 1200 / 3600,
-}
 
 # Type alias for the request handler seam (AIM network or Webster baseline)
 RequestHandler = Callable[
@@ -237,6 +233,10 @@ class ScenarioRunner:
             # Read collisions straight after the step that could have caused one.
             self._collector.notify_collisions(self._sim.collision_count())
 
+        self._record_final_throughput_window(
+            total_ticks, self._sim.get_simulation_time()
+        )
+
         metrics = self._aggregator.aggregate(self._collector, scenario_name, policy_name)
         self._results.append(metrics)
         return metrics
@@ -402,19 +402,28 @@ class ScenarioRunner:
         self._agents.clear()
 
         self._collector.reset()
+        # Managers carry grant/deny counters and a table of live reservations.
+        # Left alone they accumulate across every scenario in the process, so
+        # denial_rate and the network repr report lifetime totals rather than
+        # this run's.
+        self._network.reset()
         self._intersection_cleared_counts = {
             iid: 0 for iid in self._network.intersection_ids()
         }
 
+        # Spawn times are absolute and the simulator's clock keeps running
+        # between scenarios, so the spawner needs this run's epoch.
+        start_time = self._sim.get_simulation_time()
         run_seed = self._rng_seed if seed is None else seed
         if self._spawner is None:
             self._spawner = VehicleSpawner(
                 spawn_rate=spawn_rate,
                 sim=self._sim,
                 seed=run_seed,
+                start_time=start_time,
             )
         else:
-            self._spawner.reset(spawn_rate, seed=run_seed)
+            self._spawner.reset(spawn_rate, seed=run_seed, start_time=start_time)
 
     # ------------------------------------------------------------------
     # Internal: spawn
@@ -560,9 +569,15 @@ class ScenarioRunner:
             speed=speed,
             trajectory=trajectory,
             approach_id=state.road_id,
+            approach_bearing=state.heading,
         )
 
-        self._collector.notify_request(request.request_id, request.vehicle_id, sim_time)
+        # The agent must know who it is negotiating with before the response
+        # lands: cancellation needs the manager, and _handle_idle does not run
+        # for a vehicle's first junction.
+        agent.set_target_manager(manager)
+
+        self._collector.notify_request(request.vehicle_id, sim_time)
         result = handler(request, sim_time)
 
         if isinstance(result, ReservationGrant):
@@ -620,15 +635,36 @@ class ScenarioRunner:
         """
         if tick == 0 or tick % THROUGHPUT_INTERVAL_TICKS != 0:
             return
+        self._record_throughput_window(sim_time, THROUGHPUT_INTERVAL_TICKS)
 
-        interval_seconds = THROUGHPUT_INTERVAL_TICKS / self._tick_rate
-        elapsed_minutes = interval_seconds / 60.0
+    def _record_throughput_window(self, sim_time: float, window_ticks: int) -> None:
+        """
+        Emit one throughput sample per intersection and reset the counters.
+
+        window_ticks is passed rather than assumed so a final short window is
+        scaled by the time it actually covered. Dividing a partial window by the
+        full interval would understate throughput at the end of every run.
+        """
+        elapsed_minutes = (window_ticks / self._tick_rate) / 60.0
+        if elapsed_minutes <= 0:
+            return
 
         for iid in self._network.intersection_ids():
             cleared = self._intersection_cleared_counts.get(iid, 0)
-            vpm = cleared / elapsed_minutes if elapsed_minutes > 0 else 0.0
-            self._collector.notify_throughput(iid, sim_time, vpm)
+            self._collector.notify_throughput(iid, sim_time, cleared / elapsed_minutes)
             self._intersection_cleared_counts[iid] = 0
+
+    def _record_final_throughput_window(self, total_ticks: int, sim_time: float) -> None:
+        """
+        Record the run's trailing partial window.
+
+        A run of 6000 ticks samples at 200, 400 ... 5800, so the clearances in
+        the last 200 ticks were counted and then thrown away when the run ended.
+        Any run whose length is not a whole number of windows loses its tail.
+        """
+        remainder = total_ticks % THROUGHPUT_INTERVAL_TICKS
+        trailing_ticks = remainder if remainder else THROUGHPUT_INTERVAL_TICKS
+        self._record_throughput_window(sim_time, trailing_ticks)
 
 
 # ------------------------------------------------------------------
@@ -636,78 +672,78 @@ class ScenarioRunner:
 # ------------------------------------------------------------------
 
 def make_scenario_runner(
-    config: dict,
+    config: Union[SimulationConfig, dict, None] = None,
     sim: Optional[ISimInterface] = None,
     use_sumo: bool = False,
 ) -> ScenarioRunner:
     """
-    Build a ScenarioRunner from a parsed simulation_config.yaml dict.
+    Build a ScenarioRunner from a validated configuration.
 
     Args:
-        config:   Parsed YAML dict (output of yaml.safe_load).
+        config:   A SimulationConfig, or a raw dict which is validated here.
+                  None uses defaults throughout.
         sim:      Optional pre-built ISimInterface. If None, builds SimMock
                   (or a connected SumoAdapter when use_sumo is set).
         use_sumo: Read the topology from the SUMO network file and drive the run
                   with SumoDriver, rather than the mock ring and MockDriver.
 
+    Raises:
+        ConfigError: if the configuration is malformed. Validation happens here
+                     rather than at first use, so a bad setting is reported once
+                     with the key that caused it instead of surfacing later as an
+                     arithmetic error inside the tick loop.
+
     Returns:
         Fully configured ScenarioRunner ready for run_scenario() calls.
     """
-    from ..sim_interface.sim_mock import SimMock
-    from ..network.factory import IntersectionNetworkFactory
-    from ..agents.intersection.policies.fifo_policy import FIFOPolicy
-    from .simulation_driver import MockDriver, SumoDriver
+    from src.sim_interface.sim_mock import SimMock
+    from src.network.factory import IntersectionNetworkFactory
+    from src.agents.intersection.policies.fifo_policy import FIFOPolicy
+    from src.analytics.mock_driver import MockDriver
+    from src.analytics.sumo_driver import SumoDriver
 
-    sumo_cfg = config.get("sumo", {})
-    sim_cfg = config.get("simulation", {})
-    tick_rate = int(sim_cfg.get("tick_rate", 20))
-    net_file = sumo_cfg.get("net_file", "sumo/network.net.xml")
+    if not isinstance(config, SimulationConfig):
+        config = SimulationConfig(config or {})
 
     if sim is None:
         if use_sumo:
-            from ..sim_interface.sumo_adapter import SumoAdapter
-            sim = SumoAdapter(net_file=net_file)
+            from src.sim_interface.sumo_adapter import SumoAdapter
+            sim = SumoAdapter(net_file=config.sumo_net_file)
             sim.connect(
-                config_path=sumo_cfg.get("config_file", "sumo/simulation.sumocfg"),
-                gui=bool(sumo_cfg.get("gui", False)),
-                step_length=1.0 / tick_rate,
+                config_path=config.sumo_config_file,
+                gui=config.sumo_gui,
+                step_length=config.tick_duration,
             )
         else:
             sim = SimMock()
             sim.connect()
 
-    grid_cfg = config.get("tile_grid", {})
     tile_grid = TileGrid(
-        rows=int(grid_cfg.get("rows", 10)),
-        cols=int(grid_cfg.get("cols", 10)),
-        tile_size_m=float(grid_cfg.get("tile_size_m", 1.5)),
+        rows=config.tile_rows,
+        cols=config.tile_cols,
+        tile_size_m=config.tile_size_m,
     )
 
     network = IntersectionNetworkFactory.build(
         policy_factory=FIFOPolicy,
-        net_file=net_file if use_sumo else None,
-        network_config=config.get("network"),
+        net_file=config.sumo_net_file if use_sumo else None,
+        network_config=config.network_section,
     )
 
-    wsp = WorldStateProvider(sim)
-    planner = TrajectoryPlanner(tile_grid, 1.0 / tick_rate)
-
+    planner = TrajectoryPlanner(tile_grid, config.tick_duration)
     driver: ISimulationDriver = (
         SumoDriver(sim=sim, network=network, tile_grid=tile_grid, planner=planner)
         if use_sumo
         else MockDriver(network=network, tile_grid=tile_grid, planner=planner)
     )
 
-    scenario_cfg = config.get("scenario", {})
-    duration = int(scenario_cfg.get("duration_seconds", 300))
-
     return ScenarioRunner(
         sim=sim,
         network=network,
-        world_state_provider=wsp,
+        world_state_provider=WorldStateProvider(sim),
         tile_grid=tile_grid,
-        tick_rate=tick_rate,
-        scenario_duration_s=duration,
+        tick_rate=config.tick_rate,
+        scenario_duration_s=config.scenario_duration_s,
         rng_seed=42,
         driver=driver,
     )

@@ -1,30 +1,12 @@
 from __future__ import annotations
 import random
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, List, Optional, Tuple
+from src.analytics.spawn_config import SpawnConfig
 
 if TYPE_CHECKING:
-    from ..sim_interface.i_sim_interface import ISimInterface
+    from src.sim_interface.i_sim_interface import ISimInterface
 
 
-@dataclass(frozen=True)
-class SpawnConfig:
-    """
-    One logical spawn/destination pair for the ring topology.
-
-    spawn_x/y: world coordinates used for register_vehicle_route().
-    dest_x/y:  world coordinates for the route destination.
-    spawn_point_index: passed to ISimInterface.spawn_vehicle(). SumoAdapter maps
-                       it to the "approach_<index>" route in routes.rou.xml;
-                       SimMock uses it to place the vehicle at x = index * 10.
-    blueprint_id: vehicle type identifier — a vType id in routes.rou.xml.
-    """
-    spawn_x: float
-    spawn_y: float
-    dest_x: float
-    dest_y: float
-    spawn_point_index: int
-    blueprint_id: str = "aim_vehicle"
 
 
 class VehicleSpawner:
@@ -64,6 +46,7 @@ class VehicleSpawner:
         sim: "ISimInterface",
         spawn_configs: Optional[List[SpawnConfig]] = None,
         seed: Optional[int] = None,
+        start_time: float = 0.0,
     ) -> None:
         """
         Args:
@@ -72,27 +55,43 @@ class VehicleSpawner:
             spawn_configs: Override list of spawn configurations. Defaults to
                            DEFAULT_SPAWN_CONFIGS (8-direction ring topology).
             seed:          Optional RNG seed for reproducibility across runs.
+            start_time:    Simulation time this scenario begins at. Spawn times
+                           are absolute, so the epoch has to be stated.
         """
         self._rate = spawn_rate
         self._sim = sim
         self._configs = spawn_configs or list(self.DEFAULT_SPAWN_CONFIGS)
         self._rng = random.Random(seed)
-        self._next_spawn_time: float = self._draw_next_interval()
+        self._next_spawn_time: float = start_time + self._draw_next_interval()
         self._config_index: int = 0
         self._spawned_count: int = 0
 
-    def reset(self, spawn_rate: float, seed: Optional[int] = None) -> None:
+    def reset(
+        self,
+        spawn_rate: float,
+        seed: Optional[int] = None,
+        start_time: float = 0.0,
+    ) -> None:
         """
         Reset for a new scenario run with a different density.
 
         Args:
             spawn_rate: New vehicles-per-second rate.
             seed:       Optional new RNG seed. Keeps existing seed if None.
+            start_time: Simulation time the new scenario begins at.
+
+        start_time is required for correctness, not convenience. check_spawn()
+        compares against the absolute simulation clock, which keeps running
+        across scenarios in a shared simulator process. Seeding the timer with a
+        bare interval leaves it in the past on every scenario after the first,
+        so a vehicle spawns immediately on tick 0 and the first drawn interval
+        is skipped — the arrival sequence then differs between runs that are
+        supposed to be identical.
         """
         self._rate = spawn_rate
         if seed is not None:
             self._rng = random.Random(seed)
-        self._next_spawn_time = self._draw_next_interval()
+        self._next_spawn_time = start_time + self._draw_next_interval()
         self._config_index = 0
         self._spawned_count = 0
 

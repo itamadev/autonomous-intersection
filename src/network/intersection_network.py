@@ -1,45 +1,15 @@
 from __future__ import annotations
-from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Union
-from ..agents.intersection.intersection_manager import IntersectionManager
-from ..protocol import ReservationRequest, ReservationGrant, ReservationDeny, DenyReason
-from .topology import NetworkTopology
-from .router import IntersectionRouter
+from src.agents.intersection.intersection_manager import IntersectionManager
+from src.protocol.deny_reason import DenyReason
+from src.protocol.reservation_deny import ReservationDeny
+from src.protocol.reservation_grant import ReservationGrant
+from src.protocol.reservation_request import ReservationRequest
+from src.network.topology import NetworkTopology
+from src.network.router import IntersectionRouter
+from src.network.vehicle_route import VehicleRoute
 
 
-@dataclass
-class VehicleRoute:
-    """
-    Runtime routing state for a single vehicle.
-
-    sequence:      Ordered intersection_ids from origin to destination (inclusive).
-    current_index: Index into sequence for the intersection currently being approached
-                   or cleared (0-based).
-    completed:     True once the vehicle has cleared the final intersection.
-    """
-    vehicle_id: str
-    sequence: List[str]
-    current_index: int = 0
-    completed: bool = False
-
-    @property
-    def current_intersection_id(self) -> Optional[str]:
-        if self.current_index < len(self.sequence):
-            return self.sequence[self.current_index]
-        return None
-
-    @property
-    def next_intersection_id(self) -> Optional[str]:
-        nxt = self.current_index + 1
-        if nxt < len(self.sequence):
-            return self.sequence[nxt]
-        return None
-
-    def advance(self) -> None:
-        """Move the vehicle one step forward in its route."""
-        self.current_index += 1
-        if self.current_index >= len(self.sequence):
-            self.completed = True
 
 
 class IntersectionNetwork:
@@ -214,6 +184,17 @@ class IntersectionNetwork:
             return None
         next_iid = route.current_intersection_id
         return self._managers.get(next_iid) if next_iid else None
+
+    def reset(self) -> None:
+        """
+        Clear every manager's state and all vehicle routing, for a new scenario.
+
+        Managers hold per-scenario counters and live reservations; carrying them
+        between runs turns each scenario's metrics into a running total.
+        """
+        for manager in self._managers.values():
+            manager.reset()
+        self._vehicle_routes.clear()
 
     def deregister_vehicle(self, vehicle_id: str) -> None:
         """

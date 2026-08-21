@@ -1,12 +1,12 @@
 from __future__ import annotations
 from typing import Dict, List, Union
-from .i_scheduling_policy import ISchedulingPolicy
-from .conflict_detector import ConflictDetector
-from ...protocol import (
-    ReservationRequest, ReservationGrant,
-    ReservationDeny, ReservationCancel, DenyReason,
-)
-from ...state import ReservationTable
+from src.agents.intersection.i_scheduling_policy import ISchedulingPolicy
+from src.protocol.deny_reason import DenyReason
+from src.protocol.reservation_cancel import ReservationCancel
+from src.protocol.reservation_deny import ReservationDeny
+from src.protocol.reservation_grant import ReservationGrant
+from src.protocol.reservation_request import ReservationRequest
+from src.state.reservation_table import ReservationTable
 
 
 class IntersectionManager:
@@ -88,6 +88,19 @@ class IntersectionManager:
     def tick(self, current_timestep: int) -> int:
         """Purge expired reservations. Returns count of freed slots."""
         return self._table.release_expired(current_timestep)
+
+    def reset(self) -> None:
+        """
+        Clear all reservations and diagnostic counters for a fresh scenario.
+
+        Grant and denial counts are per-scenario measurements. Without this they
+        accumulate over every run in the process, so denial_rate reports a
+        lifetime average instead of the run just finished.
+        """
+        self._table.clear()
+        self._grants.clear()
+        self._grant_count = 0
+        self._deny_count = 0
 
     # ------------------------------------------------------------------
     # Diagnostics
