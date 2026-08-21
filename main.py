@@ -17,22 +17,18 @@ Usage:
 """
 from __future__ import annotations
 import argparse
-import yaml
+import sys
 
-from src.analytics.scenario_runner import (
-    TrafficDensity, DENSITY_SPAWN_RATES, make_scenario_runner
-)
+from src.analytics.scenario_runner import make_scenario_runner
+from src.analytics.traffic_density import DENSITY_SPAWN_RATES, TrafficDensity
 from src.analytics.baseline import WebsterBaseline
 from src.analytics.results_exporter import ResultsExporter
+from src.config.config_error import ConfigError
+from src.config.simulation_config import SimulationConfig
 from src.state.traffic_volume_config import TrafficVolumeConfig
 
 AIM_POLICY = "FIFO"
 BASELINE_POLICY = "Webster"
-
-
-def load_config(path: str = "config/simulation_config.yaml") -> dict:
-    with open(path) as f:
-        return yaml.safe_load(f)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -116,10 +112,11 @@ def run_calibrated(runner, exporter, args, config) -> None:
     the density grid shows how the controllers scale, this shows what the
     junction would have done on a real evening.
     """
-    volumes = TrafficVolumeConfig.from_csv(
-        config.get("traffic_volume_csv", "config/traffic_volume.csv")
-    )
+    volumes = TrafficVolumeConfig.from_csv(config.traffic_volume_csv)
     hour = volumes.peak_hour().hour if args.peak_hour else args.hour
+    if args.repeats > 1:
+        print(f"[main] Note: --repeats {args.repeats} does not apply to a "
+              f"calibrated replay; running one pass per controller.")
     observed = volumes.spawn_rate_at(hour) * 3600.0
     label = "peak hour" if args.peak_hour else f"hour {hour:02d}"
     print(f"\n[main] Replaying {label} — {observed:.0f} veh/hr observed …")
@@ -155,19 +152,49 @@ def write_plots(exporter, output_dir: str) -> None:
         print(f"[main] Wrote {path}")
 
 
+def validate_arguments(args) -> None:
+    """
+    Reject command-line values that cannot produce a meaningful run.
+
+    Caught here rather than deep in the runner, so the user gets one clear line
+    instead of a traceback out of the tick loop.
+    """
+    problems = []
+    if args.repeats < 1:
+        problems.append(f"--repeats must be at least 1, got {args.repeats}")
+    if args.duration is not None and args.duration < 1:
+        problems.append(f"--duration must be at least 1 second, got {args.duration}")
+    if args.hour is not None and not 0 <= args.hour <= 23:
+        problems.append(f"--hour must be between 0 and 23, got {args.hour}")
+    if problems:
+        raise ConfigError(problems)
+
+
+def load_configuration(args) -> SimulationConfig:
+    """Load the file, then apply command-line overrides through validation."""
+    config = SimulationConfig.load(args.config)
+    overrides = {}
+    if args.duration is not None:
+        overrides["scenario_duration_s"] = args.duration
+    if args.gui:
+        overrides["sumo_gui"] = True
+    return config.override(**overrides) if overrides else config
+
+
 def main() -> None:
     args = build_parser().parse_args()
 
-    config = load_config(args.config)
-    if args.duration is not None:
-        config.setdefault("scenario", {})["duration_seconds"] = args.duration
-    if args.gui:
-        config.setdefault("sumo", {})["gui"] = True
+    try:
+        validate_arguments(args)
+        config = load_configuration(args)
+    except ConfigError as exc:
+        print(f"[main] {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
 
     # SUMO is the platform; --mock is the explicit opt-out for CI and offline work.
     use_sumo = not args.mock
     if use_sumo:
-        print(f"[main] Starting SUMO — {config.get('sumo', {}).get('config_file')}")
+        print(f"[main] Starting SUMO — {config.sumo_config_file}")
     else:
         print("[main] Using SimMock — no simulator process required.")
 

@@ -6,9 +6,10 @@ eclipse-sumo==1.27.1
 traci==1.27.1
 sumolib==1.27.1
 
-# Testing
+# Testing and linting
 pytest==8.2.0
 pytest-cov==5.0.0
+ruff==0.16.4           # import hygiene and dead-code checks
 
 # KPI figures. numpy arrives as a matplotlib dependency and is not imported
 # directly. pandas is deliberately absent: every CSV path uses the stdlib csv

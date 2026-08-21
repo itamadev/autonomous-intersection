@@ -24,7 +24,7 @@ import math
 import random
 import argparse
 import itertools
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -34,10 +34,10 @@ import pygame
 
 from src.agents.intersection.intersection_manager import IntersectionManager
 from src.agents.intersection.policies.fifo_policy import FIFOPolicy
-from src.protocol import ReservationRequest, ReservationGrant, ReservationDeny, ReservationCancel
-from src.state.tile_grid import TileGrid, TileTimePair
+from src.protocol import ReservationRequest, ReservationGrant, ReservationCancel
+from src.state.tile_grid import TileGrid
+from src.state.tile_time_pair import TileTimePair
 from src.analytics.data_collector import DataCollector
-from src.analytics.metrics_aggregator import MetricsAggregator
 
 # ---------------------------------------------------------------------------
 # Layout & rendering constants
@@ -63,6 +63,10 @@ PX_PER_M             = TILE_PX / TILE_M    # pixels per metre
 VEHICLE_SPEED_MS     = 8.0          # m/s inside sim
 TICKS_PER_TILE       = int(TILE_M / (VEHICLE_SPEED_MS * 0.05))  # ticks to cross one tile ≈ 5
 TICK_DURATION        = 0.05         # seconds per simulation tick
+# Ticks a refused vehicle waits before re-requesting. Mirrors the 1s retry
+# buffer FIFOPolicy applies, so the panel shows the same deny/retry rhythm the
+# measured simulation produces.
+DENY_RETRY_TICKS     = 20
 
 VEHICLE_LEN_M        = 4.5          # physical length for following-distance calc
 MIN_FOLLOW_M         = 5.0          # stop if gap to car ahead falls below this
@@ -332,7 +336,19 @@ class IntersectionSim:
                 v.y += v.dy * VEHICLE_SPEED_MS * 0.4 * sf * TICK_DURATION
 
         elif v.state == "DENIED":
-            v.done = True
+            # Decelerate and hold short of the junction until the retry window
+            # opens, then re-request. Deleting the vehicle instead would make
+            # traffic evaporate mid-road at exactly the densities the panel is
+            # meant to illustrate, and would leave the wait and throughput
+            # figures counting only vehicles that were never refused.
+            v.ticks_since_deny += 1
+            if v.dist_to_centre > half + 2.0:
+                sf = self._follow_factor(v)
+                v.x += v.dx * VEHICLE_SPEED_MS * 0.25 * sf * TICK_DURATION
+                v.y += v.dy * VEHICLE_SPEED_MS * 0.25 * sf * TICK_DURATION
+            if v.ticks_since_deny >= DENY_RETRY_TICKS:
+                v.ticks_since_deny = 0
+                v.state = "IDLE"
             return
 
         elif v.state == "GRANTED":
@@ -411,7 +427,7 @@ class IntersectionSim:
         )
 
         v.request_tick = self.tick
-        self.collector.notify_request(req.request_id, req.vehicle_id, float(self.tick))
+        self.collector.notify_request(req.vehicle_id, float(self.tick))
         result = self.manager.handle_request(req, float(self.tick))
 
         if isinstance(result, ReservationGrant):
@@ -656,7 +672,7 @@ class Renderer:
         status = "PAUSED" if paused else f"×{speed:.0f} speed"
         line(f"Tick   {sim.tick:>6}", C_TEXT_MUTED)
         line(f"Status {status}", STATE_COLORS["GRANTED"] if not paused else STATE_COLORS["DENIED"])
-        line(f"Policy FIFO", C_TEXT_MUTED)
+        line("Policy FIFO", C_TEXT_MUTED)
         line(f"Density {sim.density.upper()}", C_TEXT_MUTED)
         hrule()
 
