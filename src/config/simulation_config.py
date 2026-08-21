@@ -1,0 +1,394 @@
+"""Validated access to simulation_config.yaml."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+
+import yaml
+
+from src.config.config_error import ConfigError
+
+Number = Union[int, float]
+
+# Top-level sections the loader understands. A key outside this set is almost
+# always a typo, and silently ignoring it is the worst outcome: the run uses a
+# default while the author believes their setting took effect.
+_KNOWN_SECTIONS = {
+    "simulation", "sumo", "tile_grid", "scheduling",
+    "vehicle", "scenario", "traffic_volume_csv", "network",
+}
+
+_DEFAULTS: Dict[str, Any] = {
+    "tick_rate": 20,
+    "rows": 10,
+    "cols": 10,
+    "tile_size_m": 1.5,
+    "duration_seconds": 300,
+    "config_file": "sumo/simulation.sumocfg",
+    "net_file": "sumo/network.net.xml",
+    "gui": False,
+    "traffic_volume_csv": "config/traffic_volume.csv",
+    "approach_distance_m": 50.0,
+    "default_speed_ms": 8.0,
+}
+
+
+class SimulationConfig:
+    """
+    Type-checked, range-checked view over the YAML configuration.
+
+    Every consumer reads settings through typed properties rather than digging
+    into nested dictionaries, so a malformed file fails once, at load, with a
+    message naming the offending key — instead of surfacing later as a
+    ZeroDivisionError deep inside the tick loop, or as a silently wrong run.
+
+    Validation is total: all problems are collected and reported together.
+
+    Usage:
+        config = SimulationConfig.load("config/simulation_config.yaml")
+        runner = make_scenario_runner(config, use_sumo=True)
+    """
+
+    def __init__(self, data: Optional[Dict[str, Any]] = None, path: str = "") -> None:
+        """
+        Args:
+            data: Parsed YAML mapping. None or {} is valid and yields defaults.
+            path: Source path, used only to make error messages locatable.
+
+        Raises:
+            ConfigError: listing every problem found.
+        """
+        self._path = path
+        self._raw: Dict[str, Any] = {} if data is None else data
+        self._problems: List[str] = []
+
+        if not isinstance(self._raw, dict):
+            raise ConfigError(
+                [f"file must contain a mapping of sections, "
+                 f"found {type(self._raw).__name__}"],
+                path,
+            )
+
+        self._warn_unknown_sections()
+        self._validate()
+
+        if self._problems:
+            raise ConfigError(self._problems, path)
+
+    # ------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def load(cls, path: Union[str, Path]) -> "SimulationConfig":
+        """
+        Read and validate a YAML configuration file.
+
+        Raises:
+            ConfigError: if the file is missing, unparseable, or invalid.
+        """
+        path = Path(path)
+        if not path.exists():
+            raise ConfigError([f"configuration file not found: {path}"], str(path))
+
+        try:
+            with open(path) as handle:
+                data = yaml.safe_load(handle)
+        except yaml.YAMLError as exc:
+            raise ConfigError([f"file is not valid YAML: {exc}"], str(path)) from exc
+
+        return cls(data, path=str(path))
+
+    @classmethod
+    def defaults(cls) -> "SimulationConfig":
+        """A configuration with every setting at its default. Useful in tests."""
+        return cls({})
+
+    # ------------------------------------------------------------------
+    # Validation
+    # ------------------------------------------------------------------
+
+    def _warn_unknown_sections(self) -> None:
+        for key in self._raw:
+            if key not in _KNOWN_SECTIONS:
+                closest = self._closest_known(str(key))
+                suggestion = f" (did you mean '{closest}'?)" if closest else ""
+                self._problems.append(f"unknown top-level section '{key}'{suggestion}")
+
+    @staticmethod
+    def _closest_known(key: str) -> Optional[str]:
+        """Nearest known section name, for a typo hint. None if nothing is close."""
+        import difflib
+        matches = difflib.get_close_matches(key, sorted(_KNOWN_SECTIONS), n=1, cutoff=0.6)
+        return matches[0] if matches else None
+
+    def _validate(self) -> None:
+        self._section("simulation")
+        self._section("sumo")
+        self._section("tile_grid")
+        self._section("scenario")
+        self._section("vehicle")
+        self._section("scheduling")
+
+        self._positive_int("simulation", "tick_rate")
+        self._positive_int("tile_grid", "rows")
+        self._positive_int("tile_grid", "cols")
+        self._positive_number("tile_grid", "tile_size_m")
+        self._positive_int("scenario", "duration_seconds")
+        self._positive_number("vehicle", "approach_distance_m")
+        self._positive_number("vehicle", "default_speed_ms")
+
+        self._text("sumo", "config_file")
+        self._text("sumo", "net_file")
+        self._flag("sumo", "gui")
+
+        self._top_level_text("traffic_volume_csv")
+        self._validate_network()
+
+    def _section(self, name: str) -> Dict[str, Any]:
+        """Return a section as a mapping, recording a problem if it is not one."""
+        value = self._raw.get(name)
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            self._problems.append(
+                f"'{name}' must be a mapping of settings, "
+                f"found {type(value).__name__}"
+            )
+            return {}
+        return value
+
+    def _positive_int(self, section: str, key: str) -> None:
+        value = self._section(section).get(key)
+        if value is None:
+            return
+        # bool is a subclass of int; `tick_rate: true` is a mistake, not 1.
+        if isinstance(value, bool) or not isinstance(value, int):
+            self._problems.append(
+                f"'{section}.{key}' must be a whole number, "
+                f"found {type(value).__name__} ({value!r})"
+            )
+        elif value <= 0:
+            self._problems.append(f"'{section}.{key}' must be greater than 0, found {value}")
+
+    def _positive_number(self, section: str, key: str) -> None:
+        value = self._section(section).get(key)
+        if value is None:
+            return
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            self._problems.append(
+                f"'{section}.{key}' must be a number, "
+                f"found {type(value).__name__} ({value!r})"
+            )
+        elif value <= 0:
+            self._problems.append(f"'{section}.{key}' must be greater than 0, found {value}")
+
+    def _text(self, section: str, key: str) -> None:
+        value = self._section(section).get(key)
+        if value is not None and not isinstance(value, str):
+            self._problems.append(
+                f"'{section}.{key}' must be text, found {type(value).__name__} ({value!r})"
+            )
+
+    def _flag(self, section: str, key: str) -> None:
+        value = self._section(section).get(key)
+        if value is not None and not isinstance(value, bool):
+            self._problems.append(
+                f"'{section}.{key}' must be true or false, "
+                f"found {type(value).__name__} ({value!r})"
+            )
+
+    def _top_level_text(self, key: str) -> None:
+        value = self._raw.get(key)
+        if value is not None and not isinstance(value, str):
+            self._problems.append(
+                f"'{key}' must be text, found {type(value).__name__} ({value!r})"
+            )
+
+    def _validate_network(self) -> None:
+        """
+        Check the mock topology section.
+
+        Only structure is checked here — that intersections have ids and
+        coordinates and that roads reference declared intersections. Whether the
+        resulting graph is sensible is the topology loader's concern.
+        """
+        network = self._raw.get("network")
+        if network is None:
+            return
+        if not isinstance(network, dict):
+            self._problems.append(
+                f"'network' must be a mapping with 'intersections' and 'roads', "
+                f"found {type(network).__name__}"
+            )
+            return
+
+        ids = self._validate_intersections(network.get("intersections"))
+        self._validate_roads(network.get("roads"), ids)
+
+    def _validate_intersections(self, entries: Any) -> set:
+        ids: set = set()
+        if entries is None:
+            return ids
+        if not isinstance(entries, list):
+            self._problems.append(
+                f"'network.intersections' must be a list, found {type(entries).__name__}"
+            )
+            return ids
+
+        for index, entry in enumerate(entries):
+            label = f"network.intersections[{index}]"
+            if not isinstance(entry, dict):
+                self._problems.append(f"'{label}' must be a mapping, "
+                                      f"found {type(entry).__name__}")
+                continue
+            identifier = entry.get("id")
+            if not isinstance(identifier, str) or not identifier:
+                self._problems.append(f"'{label}.id' must be a non-empty name")
+            else:
+                if identifier in ids:
+                    self._problems.append(f"'{label}.id' duplicates '{identifier}'")
+                ids.add(identifier)
+            for axis in ("x", "y"):
+                value = entry.get(axis)
+                if value is not None and (
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                ):
+                    self._problems.append(
+                        f"'{label}.{axis}' must be a number, found {type(value).__name__}"
+                    )
+        return ids
+
+    def _validate_roads(self, entries: Any, known_ids: set) -> None:
+        if entries is None:
+            return
+        if not isinstance(entries, list):
+            self._problems.append(
+                f"'network.roads' must be a list, found {type(entries).__name__}"
+            )
+            return
+
+        for index, entry in enumerate(entries):
+            label = f"network.roads[{index}]"
+            if not isinstance(entry, dict):
+                self._problems.append(f"'{label}' must be a mapping, "
+                                      f"found {type(entry).__name__}")
+                continue
+
+            for end in ("from", "to"):
+                target = entry.get(end)
+                if not isinstance(target, str) or not target:
+                    self._problems.append(f"'{label}.{end}' must name an intersection")
+                elif known_ids and target not in known_ids:
+                    self._problems.append(
+                        f"'{label}.{end}' refers to unknown intersection '{target}'"
+                    )
+
+            length = entry.get("length_m")
+            if length is None:
+                self._problems.append(f"'{label}.length_m' is required")
+            elif isinstance(length, bool) or not isinstance(length, (int, float)):
+                self._problems.append(
+                    f"'{label}.length_m' must be a number, found {type(length).__name__}"
+                )
+            elif length <= 0:
+                self._problems.append(f"'{label}.length_m' must be greater than 0, "
+                                      f"found {length}")
+
+    # ------------------------------------------------------------------
+    # Typed accessors
+    # ------------------------------------------------------------------
+
+    def _get(self, section: str, key: str) -> Any:
+        value = self._raw.get(section)
+        if isinstance(value, dict) and value.get(key) is not None:
+            return value[key]
+        return _DEFAULTS[key]
+
+    @property
+    def tick_rate(self) -> int:
+        """Simulation steps per second."""
+        return int(self._get("simulation", "tick_rate"))
+
+    @property
+    def tick_duration(self) -> float:
+        """Seconds per step. Safe because tick_rate is validated as positive."""
+        return 1.0 / self.tick_rate
+
+    @property
+    def tile_rows(self) -> int:
+        return int(self._get("tile_grid", "rows"))
+
+    @property
+    def tile_cols(self) -> int:
+        return int(self._get("tile_grid", "cols"))
+
+    @property
+    def tile_size_m(self) -> float:
+        return float(self._get("tile_grid", "tile_size_m"))
+
+    @property
+    def scenario_duration_s(self) -> int:
+        return int(self._get("scenario", "duration_seconds"))
+
+    @property
+    def approach_distance_m(self) -> float:
+        return float(self._get("vehicle", "approach_distance_m"))
+
+    @property
+    def default_speed_ms(self) -> float:
+        return float(self._get("vehicle", "default_speed_ms"))
+
+    @property
+    def sumo_config_file(self) -> str:
+        return str(self._get("sumo", "config_file"))
+
+    @property
+    def sumo_net_file(self) -> str:
+        return str(self._get("sumo", "net_file"))
+
+    @property
+    def sumo_gui(self) -> bool:
+        return bool(self._get("sumo", "gui"))
+
+    @property
+    def traffic_volume_csv(self) -> str:
+        value = self._raw.get("traffic_volume_csv")
+        return str(value) if value is not None else _DEFAULTS["traffic_volume_csv"]
+
+    @property
+    def network_section(self) -> Optional[Dict[str, Any]]:
+        """The mock topology definition, or None to use the built-in ring."""
+        value = self._raw.get("network")
+        return value if isinstance(value, dict) else None
+
+    # ------------------------------------------------------------------
+    # Mutation used by command-line overrides
+    # ------------------------------------------------------------------
+
+    def override(self, **settings: Any) -> "SimulationConfig":
+        """
+        Return a copy with the given settings replaced, re-validated.
+
+        Command-line flags override file settings, and an override can be just
+        as wrong as a file entry — `--duration 0` has to fail the same way
+        `duration_seconds: 0` does.
+
+        Recognised keys: scenario_duration_s, sumo_gui.
+        """
+        import copy
+        data = copy.deepcopy(self._raw)
+
+        if "scenario_duration_s" in settings:
+            data.setdefault("scenario", {})["duration_seconds"] = settings["scenario_duration_s"]
+        if "sumo_gui" in settings:
+            data.setdefault("sumo", {})["gui"] = settings["sumo_gui"]
+
+        return SimulationConfig(data, path=self._path)
+
+    def __repr__(self) -> str:
+        return (
+            f"SimulationConfig(tick_rate={self.tick_rate}, "
+            f"grid={self.tile_rows}x{self.tile_cols}@{self.tile_size_m}m, "
+            f"duration={self.scenario_duration_s}s)"
+        )
