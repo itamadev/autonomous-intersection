@@ -58,15 +58,15 @@ minutes each, 3 repetitions per point. Mean ± 1 SD; full analysis in
 | Heavy (900/hr) | 0.38 ± 0.06s | 4.73 ± 0.11s | 8.1 ± 0.5 | 4.0 ± 1.5 | 8.6% |
 | Saturated (1200/hr) | 0.57 ± 0.05s | 5.23 ± 0.16s | 9.9 ± 1.0 | 4.6 ± 1.6 | 13.1% |
 
-At the junction's real observed peak (17:00, 1050 veh/hr) AIM moved **1.46× the
-vehicles at 8.5× less delay**.
+At the junction's real observed peak (17:00, 1050 veh/hr) AIM moved **1.47× the
+vehicles at 8.6× less delay**.
 
 Three findings stand out:
 
-- **AIM removes waiting rather than reducing it** — 8–32× lower mean wait, and its
+- **AIM removes waiting rather than reducing it** — 9–31× lower mean wait, and its
   *worst case* is shorter than the baseline's *average*. A fixed signal stops
   vehicles whether or not anything conflicting is present.
-- **The advantage widens with demand** — 1.43× throughput at light traffic, 2.15× at
+- **The advantage widens with demand** — 1.42× throughput at light traffic, 2.18× at
   saturation, where the signal has hit its discharge capacity and AIM has not.
 - **Zero collisions in 26 runs.** This is meaningful because AIM runs with SUMO's
   own right-of-way rules switched off; a control run with the same setup and no

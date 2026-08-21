@@ -135,7 +135,11 @@ def run_calibrated(runner, exporter, args, config) -> None:
     for metrics in results:
         print(metrics)
     exporter.add_results(results)
-    runner.export_csv(f"{args.output_dir}/peak_hour_results.csv")
+
+    # Named for the hour that was actually replayed. A fixed filename would let
+    # `--hour 8` silently overwrite the peak-hour results the report cites.
+    filename = "peak_hour_results.csv" if args.peak_hour else f"hour_{hour:02d}_results.csv"
+    runner.export_csv(f"{args.output_dir}/{filename}")
 
 
 def write_plots(exporter, output_dir: str) -> None:

@@ -263,9 +263,9 @@ real-traffic claim is now exercised rather than asserted.
 [RESULTS.md](RESULTS.md) covers the headline table, the analysis, the
 peak-hour replay, and a threats-to-validity section. Findings:
 
-- AIM cuts mean wait **8–32×** and its *worst case* beats the baseline's *average*.
+- AIM cuts mean wait **9–31×** and its *worst case* beats the baseline's *average*.
   Most of the delay a signal imposes is not caused by traffic.
-- The throughput advantage **widens with demand**, 1.43× → 2.15×.
+- The throughput advantage **widens with demand**, 1.42× → 2.18×.
 - Denial rate rises monotonically to 13.1% but does not approach a ceiling — at
   high demand the binding constraint is road capacity, not the scheduler.
 - **Zero collisions in 26 runs**, with the simulator's right-of-way disabled; a

@@ -52,7 +52,7 @@ Figures: `wait_time_comparison.png`, `throughput_comparison.png`,
 ### 3.1 AIM removes waiting rather than reducing it
 
 AIM's mean wait is 0.14–0.57 s across the whole demand range against the
-baseline's 4.50–5.23 s — a reduction of **8× to 32×**. The gap is far larger than
+baseline's 4.50–5.23 s — a reduction of **9× to 31×** (89–97%). The gap is far larger than
 the run-to-run spread at every level, so it is not an artefact of sampling.
 
 The mechanism is structural rather than a matter of tuning. A fixed signal holds
@@ -70,10 +70,13 @@ is not caused by traffic.**
 
 | Demand | AIM | Baseline | Ratio |
 |---|---|---|---|
-| Light | 2.0 | 1.4 | 1.43× |
-| Moderate | 4.6 | 3.0 | 1.53× |
-| Heavy | 8.1 | 4.0 | 2.03× |
-| Saturated | 9.9 | 4.6 | 2.15× |
+| Light | 2.0 | 1.4 | 1.42× |
+| Moderate | 4.6 | 3.0 | 1.52× |
+| Heavy | 8.1 | 4.0 | 2.02× |
+| Saturated | 9.9 | 4.6 | 2.18× |
+
+(Ratios are computed from the unrounded means, so they differ slightly from
+dividing the displayed columns.)
 
 AIM's throughput tracks demand almost linearly (2.0 → 9.9 veh/min for a 6×
 increase in demand) while the baseline flattens out above Heavy — 4.0 → 4.6
@@ -164,8 +167,8 @@ Replaying the busiest hour in the traffic dataset (17:00, 1050 veh/hr):
 | AIM | 0.57 s | 3.80 s | 8.9 veh/min | 13.2% | 0 |
 | Baseline | 4.86 s | 14.55 s | 6.1 veh/min | 33.7% | 0 |
 
-At the demand this junction actually sees at its busiest, AIM delivers **1.46×
-the throughput at 8.5× less delay**. The values sit between the Heavy and
+At the demand this junction actually sees at its busiest, AIM delivers **1.47×
+the throughput at 8.6× less delay**. The values sit between the Heavy and
 Saturated rows, as the 1050 veh/hr demand implies, which is a useful consistency
 check on the sweep.
 
@@ -211,14 +214,14 @@ arrival-tolerance window is a tuned quantity.
 ## 5. Conclusion
 
 Across a 6× range of demand, reservation-based intersection management delivered
-8–32× lower mean wait, 1.4–2.2× higher throughput, and a worst-case delay shorter
+9–31× lower mean wait, 1.4–2.2× higher throughput, and a worst-case delay shorter
 than the fixed signal's average — with no collisions, in a network where the
 simulator's own right-of-way rules were switched off and only the protocol
 prevented them.
 
 The advantage grows with demand: a fixed signal spends capacity on cycling through
 phases whether or not there is traffic to serve, and that cost is worst precisely
-when capacity matters most. At the junction's real observed peak, AIM moved 1.46×
+when capacity matters most. At the junction's real observed peak, AIM moved 1.47×
 the vehicles at a fraction of the delay.
 
 The result holds within the stated assumptions — fully-connected homogeneous
