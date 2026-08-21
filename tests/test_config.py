@@ -1,0 +1,241 @@
+"""
+Tests for configuration loading and validation.
+
+A configuration file is edited by hand, so the important behaviour is not that
+a good file loads — it is that a bad one fails immediately, names the offending
+key, and reports every problem at once.
+"""
+from __future__ import annotations
+
+import pytest
+
+from src.config.config_error import ConfigError
+from src.config.simulation_config import SimulationConfig
+
+REAL_CONFIG = "config/simulation_config.yaml"
+
+
+class TestLoading:
+    def test_the_shipped_config_is_valid(self):
+        assert SimulationConfig.load(REAL_CONFIG).tick_rate > 0
+
+    def test_defaults_need_no_file(self):
+        config = SimulationConfig.defaults()
+        assert config.tick_rate == 20
+        assert config.tile_rows == 10
+
+    def test_empty_mapping_is_valid(self):
+        """An empty file means 'use the defaults', not 'fail'."""
+        assert SimulationConfig({}).tick_rate == 20
+
+    def test_missing_file_names_the_path(self):
+        with pytest.raises(ConfigError) as exc:
+            SimulationConfig.load("config/does_not_exist.yaml")
+        assert "does_not_exist.yaml" in str(exc.value)
+
+    def test_file_that_is_not_a_mapping_is_rejected(self, tmp_path):
+        path = tmp_path / "list.yaml"
+        path.write_text("- one\n- two\n")
+        with pytest.raises(ConfigError, match="mapping"):
+            SimulationConfig.load(path)
+
+    def test_unparseable_yaml_is_reported_as_such(self, tmp_path):
+        path = tmp_path / "broken.yaml"
+        path.write_text("simulation: {tick_rate: [unclosed\n")
+        with pytest.raises(ConfigError, match="valid YAML"):
+            SimulationConfig.load(path)
+
+
+class TestTypeValidation:
+    def test_text_where_a_number_belongs(self):
+        with pytest.raises(ConfigError, match="tick_rate"):
+            SimulationConfig({"simulation": {"tick_rate": "twenty"}})
+
+    def test_a_boolean_is_not_a_number(self):
+        """`tick_rate: true` is a mistake, not the integer 1."""
+        with pytest.raises(ConfigError, match="whole number"):
+            SimulationConfig({"simulation": {"tick_rate": True}})
+
+    def test_number_where_text_belongs(self):
+        with pytest.raises(ConfigError, match="net_file"):
+            SimulationConfig({"sumo": {"net_file": 42}})
+
+    def test_text_where_a_flag_belongs(self):
+        with pytest.raises(ConfigError, match="true or false"):
+            SimulationConfig({"sumo": {"gui": "yes"}})
+
+    def test_section_that_is_not_a_mapping(self):
+        with pytest.raises(ConfigError, match="must be a mapping"):
+            SimulationConfig({"tile_grid": [10, 10]})
+
+    def test_float_is_accepted_where_a_number_belongs(self):
+        assert SimulationConfig({"tile_grid": {"tile_size_m": 2.2}}).tile_size_m == 2.2
+
+
+class TestValueValidation:
+    def test_zero_tick_rate_is_rejected(self):
+        """
+        Regression: a zero tick rate reached the tick loop and surfaced as a
+        ZeroDivisionError with no indication of which setting caused it.
+        """
+        with pytest.raises(ConfigError, match="greater than 0"):
+            SimulationConfig({"simulation": {"tick_rate": 0}})
+
+    def test_negative_dimensions_are_rejected(self):
+        with pytest.raises(ConfigError, match="greater than 0"):
+            SimulationConfig({"tile_grid": {"rows": -5}})
+
+    def test_zero_tile_size_is_rejected(self):
+        with pytest.raises(ConfigError, match="greater than 0"):
+            SimulationConfig({"tile_grid": {"tile_size_m": 0}})
+
+    def test_zero_duration_is_rejected(self):
+        with pytest.raises(ConfigError, match="greater than 0"):
+            SimulationConfig({"scenario": {"duration_seconds": 0}})
+
+    def test_negative_speed_is_rejected(self):
+        with pytest.raises(ConfigError, match="greater than 0"):
+            SimulationConfig({"vehicle": {"default_speed_ms": -1.0}})
+
+
+class TestUnknownKeys:
+    def test_a_typo_is_reported_rather_than_ignored(self):
+        """
+        The worst outcome for a mistyped key is silence: the run uses a default
+        while the author believes their setting took effect.
+        """
+        with pytest.raises(ConfigError, match="unknown top-level section"):
+            SimulationConfig({"tile_gird": {"rows": 10}})
+
+    def test_a_near_miss_suggests_the_intended_key(self):
+        with pytest.raises(ConfigError, match="did you mean 'tile_grid'"):
+            SimulationConfig({"tile_gird": {"rows": 10}})
+
+    def test_every_shipped_section_is_recognised(self):
+        SimulationConfig.load(REAL_CONFIG)   # must not raise
+
+
+class TestNetworkSection:
+    def test_valid_network_is_accepted(self):
+        SimulationConfig({"network": {
+            "intersections": [{"id": "A", "x": 0, "y": 0}],
+            "roads": [{"from": "A", "to": "A", "length_m": 10.0}],
+        }})
+
+    def test_network_must_be_a_mapping(self):
+        with pytest.raises(ConfigError, match="'network' must be a mapping"):
+            SimulationConfig({"network": [1, 2, 3]})
+
+    def test_road_referring_to_an_unknown_intersection(self):
+        with pytest.raises(ConfigError, match="unknown intersection 'GHOST'"):
+            SimulationConfig({"network": {
+                "intersections": [{"id": "A", "x": 0, "y": 0}],
+                "roads": [{"from": "A", "to": "GHOST", "length_m": 10.0}],
+            }})
+
+    def test_duplicate_intersection_ids_are_rejected(self):
+        with pytest.raises(ConfigError, match="duplicates"):
+            SimulationConfig({"network": {
+                "intersections": [{"id": "A", "x": 0, "y": 0},
+                                  {"id": "A", "x": 1, "y": 1}],
+            }})
+
+    def test_road_without_a_length_is_rejected(self):
+        with pytest.raises(ConfigError, match="length_m' is required"):
+            SimulationConfig({"network": {
+                "intersections": [{"id": "A", "x": 0, "y": 0}],
+                "roads": [{"from": "A", "to": "A"}],
+            }})
+
+    def test_negative_road_length_is_rejected(self):
+        with pytest.raises(ConfigError, match="greater than 0"):
+            SimulationConfig({"network": {
+                "intersections": [{"id": "A", "x": 0, "y": 0}],
+                "roads": [{"from": "A", "to": "A", "length_m": -5}],
+            }})
+
+    def test_intersection_without_an_id_is_rejected(self):
+        with pytest.raises(ConfigError, match="non-empty name"):
+            SimulationConfig({"network": {"intersections": [{"x": 0, "y": 0}]}})
+
+    def test_non_numeric_coordinate_is_rejected(self):
+        with pytest.raises(ConfigError, match=r"\.x' must be a number"):
+            SimulationConfig({"network": {
+                "intersections": [{"id": "A", "x": "left", "y": 0}]}})
+
+
+class TestErrorReporting:
+    def test_every_problem_is_reported_at_once(self):
+        """
+        Reporting one problem per run turns a single fix into several rounds of
+        trial and error.
+        """
+        with pytest.raises(ConfigError) as exc:
+            SimulationConfig({
+                "simulation": {"tick_rate": 0},
+                "tile_grid": {"rows": "ten"},
+                "sumo": {"gui": "yes"},
+            })
+        assert len(exc.value.problems) == 3
+
+    def test_the_message_lists_each_problem(self):
+        with pytest.raises(ConfigError) as exc:
+            SimulationConfig({"simulation": {"tick_rate": 0},
+                              "tile_grid": {"rows": "ten"}})
+        text = str(exc.value)
+        assert "tick_rate" in text and "rows" in text
+
+    def test_the_path_appears_when_known(self, tmp_path):
+        path = tmp_path / "bad.yaml"
+        path.write_text("simulation:\n  tick_rate: 0\n")
+        with pytest.raises(ConfigError, match="bad.yaml"):
+            SimulationConfig.load(path)
+
+
+class TestAccessors:
+    def test_values_come_from_the_file(self):
+        config = SimulationConfig({
+            "simulation": {"tick_rate": 50},
+            "tile_grid": {"rows": 4, "cols": 6, "tile_size_m": 3.0},
+            "scenario": {"duration_seconds": 42},
+            "sumo": {"gui": True, "net_file": "x.net.xml"},
+            "traffic_volume_csv": "data.csv",
+        })
+        assert config.tick_rate == 50
+        assert (config.tile_rows, config.tile_cols) == (4, 6)
+        assert config.tile_size_m == 3.0
+        assert config.scenario_duration_s == 42
+        assert config.sumo_gui is True
+        assert config.sumo_net_file == "x.net.xml"
+        assert config.traffic_volume_csv == "data.csv"
+
+    def test_tick_duration_is_the_inverse_of_the_rate(self):
+        assert SimulationConfig({"simulation": {"tick_rate": 25}}).tick_duration == 0.04
+
+    def test_absent_settings_fall_back_to_defaults(self):
+        config = SimulationConfig({"simulation": {"tick_rate": 50}})
+        assert config.tile_rows == 10          # untouched section
+        assert config.tick_rate == 50          # the one that was set
+
+    def test_network_section_is_none_when_absent(self):
+        assert SimulationConfig({}).network_section is None
+
+
+class TestOverrides:
+    def test_override_replaces_a_setting(self):
+        config = SimulationConfig({"scenario": {"duration_seconds": 300}})
+        assert config.override(scenario_duration_s=60).scenario_duration_s == 60
+
+    def test_override_leaves_the_original_untouched(self):
+        config = SimulationConfig({"scenario": {"duration_seconds": 300}})
+        config.override(scenario_duration_s=60)
+        assert config.scenario_duration_s == 300
+
+    def test_an_override_is_validated_like_a_file_value(self):
+        """`--duration 0` has to fail exactly as `duration_seconds: 0` does."""
+        config = SimulationConfig.defaults()
+        with pytest.raises(ConfigError, match="greater than 0"):
+            config.override(scenario_duration_s=0)
+
+    def test_gui_override(self):
+        assert SimulationConfig.defaults().override(sumo_gui=True).sumo_gui is True

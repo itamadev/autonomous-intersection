@@ -4,7 +4,8 @@ No simulator required.
 """
 from __future__ import annotations
 import pytest
-from src.state.tile_grid import TileGrid, TileTimePair
+from src.state.tile_grid import TileGrid
+from src.state.tile_time_pair import TileTimePair
 
 
 @pytest.fixture

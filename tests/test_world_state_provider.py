@@ -10,7 +10,8 @@ import pytest
 from src.sim_interface.i_sim_interface import ISimInterface
 from src.sim_interface.sim_mock import SimMock
 from src.sim_interface.world_state_provider import WorldStateProvider
-from src.state.vehicle_state import VehicleState, ReservationStatus
+from src.state.reservation_status import ReservationStatus
+from src.state.vehicle_state import VehicleState
 
 
 class SnapshotSim(SimMock):

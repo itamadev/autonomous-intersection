@@ -2,7 +2,7 @@ import pytest
 from src.agents.intersection.intersection_manager import IntersectionManager
 from src.agents.intersection.policies.fifo_policy import FIFOPolicy
 from src.protocol import ReservationRequest, ReservationGrant, ReservationDeny, ReservationCancel
-from src.state.tile_grid import TileTimePair
+from src.state.tile_time_pair import TileTimePair
 
 
 @pytest.fixture

@@ -5,15 +5,14 @@ Baseline is pure Python — no simulator required.
 from __future__ import annotations
 import pytest
 from src.analytics.baseline import WebsterBaseline
-from src.analytics.scenario_runner import (
-    ScenarioRunner, TrafficDensity, DENSITY_SPAWN_RATES, make_scenario_runner
-)
+from src.analytics.scenario_runner import make_scenario_runner
+from src.analytics.traffic_density import DENSITY_SPAWN_RATES, TrafficDensity
 from src.protocol import ReservationGrant, ReservationDeny
-from src.state.tile_grid import TileTimePair
+from src.state.tile_time_pair import TileTimePair
 from src.protocol import ReservationRequest
 
 
-def _make_request(vehicle_id: str = "v1") -> ReservationRequest:
+def _make_request(vehicle_id: str = "v1", bearing: float = 90.0) -> ReservationRequest:
     return ReservationRequest(
         vehicle_id=vehicle_id,
         length=4.5,
@@ -21,7 +20,13 @@ def _make_request(vehicle_id: str = "v1") -> ReservationRequest:
         arrival_time=10.0,
         speed=8.0,
         trajectory=[TileTimePair(tile_id=1, timestep=10)],
+        approach_bearing=bearing,
     )
+
+
+# Compass bearings, degrees, 0 = North. The signal phases by direction of
+# travel, so a test fixes a direction rather than a vehicle name.
+NORTH, EAST, SOUTH, WEST = 0.0, 90.0, 180.0, 270.0
 
 
 class TestWebsterCycleLength:
@@ -45,11 +50,58 @@ class TestWebsterCycleLength:
         assert b.cycle_length < 1000  # should not blow up
 
 
+class TestPhasePartitioning:
+    """
+    The property the signal must have: four phases, each serving exactly one
+    direction, so no two crossing movements are ever green together and no
+    phase greens nothing. Hashing an approach identifier satisfied neither.
+    """
+
+    def test_each_compass_direction_gets_its_own_phase(self):
+        b = WebsterBaseline(spawn_rate=500 / 3600)
+        phases = {b.phase_for_bearing(x) for x in (NORTH, EAST, SOUTH, WEST)}
+        assert phases == {0, 1, 2, 3}
+
+    def test_crossing_directions_never_share_a_phase(self):
+        b = WebsterBaseline(spawn_rate=500 / 3600)
+        assert b.phase_for_bearing(NORTH) != b.phase_for_bearing(EAST)
+        assert b.phase_for_bearing(SOUTH) != b.phase_for_bearing(WEST)
+
+    def test_every_phase_serves_some_direction(self):
+        """A phase that greens nothing wastes a quarter of every cycle."""
+        b = WebsterBaseline(spawn_rate=500 / 3600)
+        served = {b.phase_for_bearing(float(d)) for d in range(0, 360, 5)}
+        assert served == {0, 1, 2, 3}
+
+    def test_vehicles_on_one_arm_share_a_phase(self):
+        """Otherwise a lead vehicle holds its own queue on red."""
+        b = WebsterBaseline(spawn_rate=500 / 3600)
+        # Small heading jitter within one approach must not change the phase.
+        assert b.phase_for_bearing(88.0) == b.phase_for_bearing(92.0)
+
+    def test_bearing_wraps_at_north(self):
+        b = WebsterBaseline(spawn_rate=500 / 3600)
+        assert b.phase_for_bearing(359.0) == b.phase_for_bearing(1.0)
+
+    def test_bearing_outside_0_360_is_normalised(self):
+        b = WebsterBaseline(spawn_rate=500 / 3600)
+        assert b.phase_for_bearing(450.0) == b.phase_for_bearing(90.0)
+        assert b.phase_for_bearing(-90.0) == b.phase_for_bearing(270.0)
+
+    def test_opposing_arms_are_not_green_together(self):
+        """
+        Split phasing: this configuration serves one arm at a time, so even
+        opposing through movements are separated.
+        """
+        b = WebsterBaseline(spawn_rate=500 / 3600)
+        assert b.phase_for_bearing(NORTH) != b.phase_for_bearing(SOUTH)
+
+
 class TestWebsterSignalPhases:
     def test_green_phase_returns_grant(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
-        req = _make_request("v_green")
-        vehicle_phase = b.phase_for("v_green")
+        req = _make_request("v_green", bearing=EAST)
+        vehicle_phase = b.phase_for_bearing(EAST)
         # Place sim_time so that phase_index == vehicle_phase
         green_time = vehicle_phase * b.green_duration + 0.1
         result = b.handle_request(req, current_time=green_time)
@@ -58,8 +110,8 @@ class TestWebsterSignalPhases:
 
     def test_red_phase_returns_deny(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
-        req = _make_request("v_red")
-        vehicle_phase = b.phase_for("v_red")
+        req = _make_request("v_red", bearing=EAST)
+        vehicle_phase = b.phase_for_bearing(EAST)
         # Place sim_time in a phase that is NOT this vehicle's green
         wrong_phase = (vehicle_phase + 1) % 4
         red_time = wrong_phase * b.green_duration + 0.1
@@ -68,8 +120,8 @@ class TestWebsterSignalPhases:
 
     def test_deny_retry_time_is_in_future(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
-        req = _make_request("v_red")
-        vehicle_phase = b.phase_for("v_red")
+        req = _make_request("v_red", bearing=EAST)
+        vehicle_phase = b.phase_for_bearing(EAST)
         wrong_phase = (vehicle_phase + 1) % 4
         current_time = wrong_phase * b.green_duration + 0.1
         result = b.handle_request(req, current_time=current_time)
@@ -78,8 +130,8 @@ class TestWebsterSignalPhases:
 
     def test_grant_speed_profile_matches_request_speed(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
-        req = _make_request("v_green")
-        vehicle_phase = b.phase_for("v_green")
+        req = _make_request("v_green", bearing=EAST)
+        vehicle_phase = b.phase_for_bearing(EAST)
         green_time = vehicle_phase * b.green_duration + 0.1
         result = b.handle_request(req, current_time=green_time)
         assert isinstance(result, ReservationGrant)

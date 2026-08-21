@@ -7,18 +7,18 @@ from __future__ import annotations
 import os
 import pytest
 
-from src.analytics.metrics_aggregator import (
-    MetricsAggregator, ScenarioMetrics, ScenarioSummary,
-)
+from src.analytics.metrics_aggregator import MetricsAggregator
+from src.analytics.scenario_metrics import ScenarioMetrics
+from src.analytics.scenario_summary import ScenarioSummary
 from src.analytics.results_exporter import ResultsExporter
-from src.analytics.scenario_runner import (
-    ScenarioRunner, TrafficDensity, DENSITY_SPAWN_RATES,
-)
+from src.analytics.scenario_runner import ScenarioRunner
+from src.analytics.traffic_density import TrafficDensity
 from src.agents.intersection.policies.fifo_policy import FIFOPolicy
 from src.network.factory import IntersectionNetworkFactory
 from src.sim_interface.sim_mock import SimMock
 from src.sim_interface.world_state_provider import WorldStateProvider
-from src.state.traffic_volume_config import TrafficVolumeConfig, HourlyVolume
+from src.state.hourly_volume import HourlyVolume
+from src.state.traffic_volume_config import TrafficVolumeConfig
 
 
 @pytest.fixture
@@ -78,12 +78,30 @@ class TestCalibratedScenario:
         runner.run_calibrated_scenario(17, "FIFO", volumes)
         assert len(runner.results) == 1
 
-    def test_busier_hour_spawns_more_vehicles(self, runner, volumes):
-        """The observed count must actually reach the spawner."""
-        runner.run_calibrated_scenario(3, "FIFO", volumes)
-        quiet = runner._spawner.spawned_count
+    def test_observed_rate_reaches_the_spawner(self, runner, volumes):
+        """The hour's measured demand must be what actually drives spawning."""
         runner.run_calibrated_scenario(17, "FIFO", volumes)
-        assert runner._spawner.spawned_count > quiet
+        assert runner._spawner._rate == pytest.approx(volumes.spawn_rate_at(17))
+
+    def test_busier_hour_spawns_more_vehicles(self, volumes):
+        """
+        Behavioural check over a window long enough to be reliable. At 60 veh/hr
+        the mean gap between arrivals is a minute, so a two-second scenario
+        distinguishes nothing.
+        """
+        def spawned_at(hour: int) -> int:
+            sim = SimMock()
+            sim.connect()
+            r = ScenarioRunner(
+                sim=sim,
+                network=IntersectionNetworkFactory.build(policy_factory=FIFOPolicy),
+                world_state_provider=WorldStateProvider(sim),
+                tick_rate=20, scenario_duration_s=180, rng_seed=42,
+            )
+            r.run_calibrated_scenario(hour, "FIFO", volumes)
+            return r._spawner.spawned_count
+
+        assert spawned_at(17) > spawned_at(3)
 
 
 # ------------------------------------------------------------------

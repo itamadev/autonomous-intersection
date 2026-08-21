@@ -5,12 +5,11 @@ All tests use SimMock with short (2-5s) scenario runs — no simulator required.
 from __future__ import annotations
 import os
 import pytest
-from src.analytics.scenario_runner import (
-    ScenarioRunner, TrafficDensity, DENSITY_SPAWN_RATES, make_scenario_runner
-)
+from src.analytics.scenario_runner import ScenarioRunner, make_scenario_runner
+from src.analytics.traffic_density import DENSITY_SPAWN_RATES, TrafficDensity
 from src.analytics.baseline import WebsterBaseline
 from src.analytics.results_exporter import ResultsExporter
-from src.analytics.metrics_aggregator import ScenarioMetrics
+from src.analytics.scenario_metrics import ScenarioMetrics
 from src.sim_interface.sim_mock import SimMock
 from src.sim_interface.world_state_provider import WorldStateProvider
 from src.network.factory import IntersectionNetworkFactory

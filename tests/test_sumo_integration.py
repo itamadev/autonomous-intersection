@@ -14,7 +14,9 @@ from src.state.vehicle_state import VehicleState
 sumolib = pytest.importorskip("sumolib", reason="SUMO Python packages not installed")
 traci = pytest.importorskip("traci", reason="SUMO Python packages not installed")
 
-from src.network.topology_loader import SumoNetworkLoader, make_topology_loader, MockTopologyLoader
+from src.network.mock_topology_loader import MockTopologyLoader
+from src.network.sumo_network_loader import SumoNetworkLoader
+from src.network.topology_loader import make_topology_loader
 from src.sim_interface.sumo_adapter import SumoAdapter
 
 NET_FILE = "sumo/network.net.xml"

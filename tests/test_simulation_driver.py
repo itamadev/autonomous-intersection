@@ -11,12 +11,14 @@ import pytest
 
 from src.agents.vehicle.speed_controller import SpeedController
 from src.agents.vehicle.trajectory_planner import TrajectoryPlanner
-from src.analytics.simulation_driver import MockDriver, SumoDriver
+from src.analytics.mock_driver import MockDriver
+from src.analytics.sumo_driver import SumoDriver
 from src.agents.intersection.policies.fifo_policy import FIFOPolicy
 from src.network.factory import IntersectionNetworkFactory
 from src.sim_interface.sim_mock import SimMock
 from src.state.tile_grid import TileGrid
-from src.state.vehicle_state import VehicleState, ReservationStatus
+from src.state.reservation_status import ReservationStatus
+from src.state.vehicle_state import VehicleState
 
 VEHICLE = "v1"
 TICK = 0.05

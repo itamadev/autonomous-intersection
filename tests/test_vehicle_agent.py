@@ -13,8 +13,10 @@ from src.agents.intersection.intersection_manager import IntersectionManager
 from src.agents.intersection.policies.fifo_policy import FIFOPolicy
 from src.protocol import ReservationGrant, ReservationDeny, DenyReason
 from src.sim_interface.sim_mock import SimMock
-from src.state.tile_grid import TileGrid, TileTimePair
-from src.state.vehicle_state import VehicleState, ReservationStatus
+from src.state.tile_grid import TileGrid
+from src.state.tile_time_pair import TileTimePair
+from src.state.reservation_status import ReservationStatus
+from src.state.vehicle_state import VehicleState
 
 
 TICK = 0.05

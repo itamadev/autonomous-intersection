@@ -4,7 +4,8 @@ Pure Python; no simulator required.
 """
 from __future__ import annotations
 import pytest
-from src.state.traffic_volume_config import TrafficVolumeConfig, HourlyVolume
+from src.state.hourly_volume import HourlyVolume
+from src.state.traffic_volume_config import TrafficVolumeConfig
 
 REAL_CSV = "config/traffic_volume.csv"
 

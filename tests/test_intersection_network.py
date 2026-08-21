@@ -4,15 +4,17 @@ All tests use MockTopologyLoader — zero simulator dependency.
 """
 from __future__ import annotations
 import pytest
-from src.network.topology import NetworkTopology, IntersectionNode, RoadSegment
+from src.network.intersection_node import IntersectionNode
+from src.network.road_segment import RoadSegment
+from src.network.topology import NetworkTopology
 from src.network.router import IntersectionRouter
-from src.network.intersection_network import IntersectionNetwork, VehicleRoute
+from src.network.intersection_network import IntersectionNetwork
 from src.network.factory import IntersectionNetworkFactory
-from src.network.topology_loader import MockTopologyLoader
+from src.network.mock_topology_loader import MockTopologyLoader
 from src.agents.intersection.intersection_manager import IntersectionManager
 from src.agents.intersection.policies.fifo_policy import FIFOPolicy
 from src.protocol import ReservationRequest, ReservationGrant, ReservationDeny
-from src.state.tile_grid import TileTimePair
+from src.state.tile_time_pair import TileTimePair
 
 
 # ─────────────────────────────────────────────

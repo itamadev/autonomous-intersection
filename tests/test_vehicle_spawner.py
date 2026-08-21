@@ -4,7 +4,8 @@ All tests use SimMock — zero simulator dependency.
 """
 from __future__ import annotations
 import pytest
-from src.analytics.vehicle_spawner import VehicleSpawner, SpawnConfig
+from src.analytics.spawn_config import SpawnConfig
+from src.analytics.vehicle_spawner import VehicleSpawner
 from src.sim_interface.sim_mock import SimMock
 
 

@@ -1,7 +1,7 @@
 import pytest
 from src.agents.intersection.policies.fifo_policy import FIFOPolicy
 from src.state.reservation_table import ReservationTable
-from src.state.tile_grid import TileTimePair
+from src.state.tile_time_pair import TileTimePair
 from src.protocol import ReservationRequest, ReservationGrant, ReservationDeny
 
 

@@ -1,7 +1,7 @@
 import pytest
 from src.agents.intersection.conflict_detector import ConflictDetector
 from src.state.reservation_table import ReservationTable
-from src.state.tile_grid import TileTimePair
+from src.state.tile_time_pair import TileTimePair
 
 
 @pytest.fixture
