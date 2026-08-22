@@ -21,11 +21,6 @@ class ITopologyLoader(ABC):
         """Build and return a fully populated NetworkTopology. Must be idempotent."""
 
 
-
-
-
-
-
 def make_topology_loader(
     net_file: Optional[str] = None,
     network_config: Optional[Dict[str, Any]] = None,

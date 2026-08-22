@@ -161,10 +161,6 @@ class SimMock(ISimInterface):
         """Stage the path junction_path() should report for a vehicle."""
         self._junction_paths[vehicle_id] = points
 
-    def set_collision_count(self, count: int) -> None:
-        """Stage a collision count for tests that assert on the safety KPI."""
-        self._collisions = count
-
     def last_speed_command(self, vehicle_id: str) -> Optional[float]:
         return self._speed_commands.get(vehicle_id)
 

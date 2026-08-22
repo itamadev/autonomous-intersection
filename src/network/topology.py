@@ -5,10 +5,6 @@ from src.network.intersection_node import IntersectionNode
 from src.network.road_segment import RoadSegment
 
 
-
-
-
-
 @dataclass
 class NetworkTopology:
     """

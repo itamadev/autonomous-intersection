@@ -6,8 +6,6 @@ from typing import Dict, List
 from src.state.hourly_volume import HourlyVolume
 
 
-
-
 @dataclass
 class TrafficVolumeConfig:
     """

@@ -4,8 +4,6 @@ from typing import Optional
 from src.state.reservation_status import ReservationStatus
 
 
-
-
 @dataclass
 class VehicleState:
     """
@@ -24,17 +22,6 @@ class VehicleState:
     late_arrival_delta: float = 0.0     # seconds ahead/behind confirmed slot
     tick: int = 0
     road_id: str = ""               # SUMO edge id; ":<junction>_n_m" inside a junction
-
-    @property
-    def is_approaching(self) -> bool:
-        return self.reservation_status in (
-            ReservationStatus.REQUESTING,
-            ReservationStatus.DENIED,
-        )
-
-    @property
-    def is_inside(self) -> bool:
-        return self.reservation_status == ReservationStatus.CLEARING
 
     @property
     def is_in_junction(self) -> bool:

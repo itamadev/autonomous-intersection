@@ -11,7 +11,7 @@ class IntersectionNode:
 
     world_x, world_y: world coordinates of the intersection centre (metres).
     intersection_id: unique string matching IntersectionManager.intersection_id.
-    lane_count: number of arms (4 for Town05 4-way intersections).
+    lane_count: number of arms (4 for the ring's 4-way junctions).
     """
     intersection_id: str
     world_x: float

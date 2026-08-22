@@ -10,8 +10,6 @@ from src.network.router import IntersectionRouter
 from src.network.vehicle_route import VehicleRoute
 
 
-
-
 class IntersectionNetwork:
     """
     Registry and coordinator for all IntersectionManagers in the simulation.

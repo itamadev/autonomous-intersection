@@ -26,13 +26,6 @@ class VehicleRoute:
             return self.sequence[self.current_index]
         return None
 
-    @property
-    def next_intersection_id(self) -> Optional[str]:
-        nxt = self.current_index + 1
-        if nxt < len(self.sequence):
-            return self.sequence[nxt]
-        return None
-
     def advance(self) -> None:
         """Move the vehicle one step forward in its route."""
         self.current_index += 1

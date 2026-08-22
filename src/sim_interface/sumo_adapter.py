@@ -123,11 +123,23 @@ class SumoAdapter(ISimInterface):
         self._connected = True
 
     def disconnect(self) -> None:
+        """
+        Close the TraCI connection and drop every per-vehicle cache.
+
+        Tolerates a connection that has already gone away. disconnect() is
+        called from cleanup paths — main.py runs it in a finally block — and a
+        SUMO process that crashed mid-run leaves the socket dead. Raising here
+        would replace the real failure with a confusing one from the cleanup.
+        """
         if self._connected:
-            traci.close()
+            try:
+                traci.close()
+            except Exception:                      # noqa: BLE001 - cleanup path
+                pass
             self._connected = False
         self._routes.clear()
         self._subscriptions.clear()
+        self._pending_insertion.clear()
 
     @staticmethod
     def _find_sumo_binary(name: str) -> str:

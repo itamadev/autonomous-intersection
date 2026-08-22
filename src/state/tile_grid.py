@@ -2,8 +2,6 @@ from __future__ import annotations
 from typing import List, Optional, Tuple
 
 
-
-
 class TileGrid:
     """
     Divides an intersection area into an N×N grid of tiles.

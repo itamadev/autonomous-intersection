@@ -3,8 +3,6 @@ from dataclasses import dataclass
 from src.protocol.deny_reason import DenyReason
 
 
-
-
 @dataclass
 class ReservationDeny:
     """
