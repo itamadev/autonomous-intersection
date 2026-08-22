@@ -239,3 +239,54 @@ class TestOverrides:
 
     def test_gui_override(self):
         assert SimulationConfig.defaults().override(sumo_gui=True).sumo_gui is True
+
+
+class TestSchedulingPolicy:
+    def test_the_shipped_policy_is_supported(self):
+        assert SimulationConfig.load(REAL_CONFIG).scheduling_policy == "fifo"
+
+    def test_an_unimplemented_policy_is_rejected(self):
+        """
+        PriorityPolicy and GreedyLookAhead are documented stubs. Naming one has
+        to fail loudly rather than silently fall back to FIFO and report the
+        results as though the named policy had run.
+        """
+        with pytest.raises(ConfigError, match="not implemented"):
+            SimulationConfig({"scheduling": {"policy": "greedy_lookahead"}})
+
+    def test_the_error_lists_what_is_supported(self):
+        with pytest.raises(ConfigError, match="Supported: fifo"):
+            SimulationConfig({"scheduling": {"policy": "priority"}})
+
+    def test_case_is_ignored(self):
+        assert SimulationConfig({"scheduling": {"policy": "FIFO"}}).scheduling_policy == "fifo"
+
+
+class TestDensityLevels:
+    def test_defaults_match_the_documented_sweep(self):
+        rates = SimulationConfig.defaults().density_spawn_rates
+        assert {k: round(v * 3600) for k, v in rates.items()} == {
+            "light": 200, "moderate": 500, "heavy": 900, "saturated": 1200,
+        }
+
+    def test_a_configured_level_overrides_the_default(self):
+        rates = SimulationConfig({"scenario": {"densities": {"heavy": 1500}}}).density_spawn_rates
+        assert round(rates["heavy"] * 3600) == 1500
+        assert round(rates["light"] * 3600) == 200      # untouched
+
+    def test_rates_are_per_second(self):
+        rates = SimulationConfig({"scenario": {"densities": {"light": 3600}}}).density_spawn_rates
+        assert rates["light"] == pytest.approx(1.0)
+
+    def test_an_unknown_level_is_rejected(self):
+        """The sweep runs a fixed set, so an unknown name would never be run."""
+        with pytest.raises(ConfigError, match="not a known level"):
+            SimulationConfig({"scenario": {"densities": {"lite": 100}}})
+
+    def test_a_negative_demand_is_rejected(self):
+        with pytest.raises(ConfigError, match="greater than 0"):
+            SimulationConfig({"scenario": {"densities": {"light": -5}}})
+
+    def test_densities_must_be_a_mapping(self):
+        with pytest.raises(ConfigError, match="must be a mapping"):
+            SimulationConfig({"scenario": {"densities": [200, 500]}})

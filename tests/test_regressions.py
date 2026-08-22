@@ -253,3 +253,82 @@ class TestInputValidation:
                 vehicle_id="v", length=0.0, width=2.0, arrival_time=1.0,
                 speed=8.0, trajectory=[TileTimePair(1, 1)],
             )
+
+
+class TestConfigurableSettingsActuallyApply:
+    """
+    Four settings — approach distance, default speed, retry buffer and
+    late-arrival threshold — were validated by the config layer but never
+    reached the code, which used hardcoded module constants instead. Editing
+    them in the YAML changed nothing, which is the same silent-failure class as
+    a mistyped key.
+    """
+
+    @staticmethod
+    def runner_from(settings):
+        from src.analytics.scenario_runner import make_scenario_runner
+        from src.config.simulation_config import SimulationConfig
+        return make_scenario_runner(SimulationConfig(settings))
+
+    def test_approach_distance_reaches_the_runner(self):
+        r = self.runner_from({"vehicle": {"approach_distance_m": 75.0}})
+        assert r._approach_distance_m == 75.0
+
+    def test_default_speed_reaches_the_runner(self):
+        r = self.runner_from({"vehicle": {"default_speed_ms": 11.0}})
+        assert r._default_speed_ms == 11.0
+
+    def test_retry_buffer_reaches_the_policy(self):
+        r = self.runner_from({"scheduling": {"retry_buffer_seconds": 2.5}})
+        policy = r.network.get_manager("INT_01")._policy
+        assert policy._retry_buffer_seconds == 2.5
+
+    def test_late_arrival_threshold_reaches_agent_and_planner(self):
+        """
+        One value must drive both. If the planner's reservation window and the
+        agent's cancellation rule disagree there is either a gap where nothing
+        protects the tile, or a vehicle that cancels while still inside its own
+        reservation.
+        """
+        r = self.runner_from({"scheduling": {"late_arrival_threshold": 0.9}})
+        assert r._late_arrival_threshold_s == 0.9
+        assert r._planner._arrival_tolerance_s == 0.9
+
+    def test_a_longer_retry_buffer_pushes_the_retry_further_out(self):
+        from src.agents.intersection.policies.fifo_policy import FIFOPolicy
+        from src.state.reservation_table import ReservationTable
+
+        table = ReservationTable()
+        table.reserve("blocker", [TileTimePair(1, 10)])
+        request = ReservationRequest(
+            vehicle_id="v", length=4.5, width=2.0, arrival_time=5.0,
+            speed=8.0, trajectory=[TileTimePair(1, 10)],
+        )
+        short = FIFOPolicy(retry_buffer_seconds=1.0).evaluate(request, table, 0.0)
+        long_ = FIFOPolicy(retry_buffer_seconds=3.0).evaluate(request, table, 0.0)
+        assert long_.earliest_retry_time > short.earliest_retry_time
+
+    def test_non_positive_retry_buffer_is_rejected(self):
+        from src.agents.intersection.policies.fifo_policy import FIFOPolicy
+        with pytest.raises(ValueError, match="must be positive"):
+            FIFOPolicy(retry_buffer_seconds=0)
+
+
+class TestCleanupNeverMasksTheRealFailure:
+    def test_disconnect_is_safe_before_connecting(self):
+        """
+        disconnect() runs from cleanup paths — main.py calls it in a finally
+        block. A SUMO process that died mid-run leaves the socket dead, and
+        raising here would replace the real failure with a confusing one.
+        """
+        pytest.importorskip("traci")
+        from src.sim_interface.sumo_adapter import SumoAdapter
+        adapter = SumoAdapter()
+        adapter.disconnect()
+        adapter.disconnect()          # must remain safe when repeated
+
+    def test_mock_disconnect_is_idempotent(self):
+        sim = SimMock()
+        sim.connect()
+        sim.disconnect()
+        sim.disconnect()
