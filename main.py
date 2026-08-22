@@ -20,7 +20,7 @@ import argparse
 import sys
 
 from src.analytics.scenario_runner import make_scenario_runner
-from src.analytics.traffic_density import DENSITY_SPAWN_RATES, TrafficDensity
+from src.analytics.traffic_density import TrafficDensity
 from src.analytics.baseline import WebsterBaseline
 from src.analytics.results_exporter import ResultsExporter
 from src.config.config_error import ConfigError
@@ -66,9 +66,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def baseline_for(density: TrafficDensity):
-    """Webster controller calibrated to this density's demand."""
-    return WebsterBaseline(DENSITY_SPAWN_RATES[density]).handle_request
+def baseline_for(runner, density: TrafficDensity):
+    """
+    Webster controller calibrated to the demand this runner actually uses.
+
+    Taken from the runner rather than from the module default, so a density
+    configured in the YAML times the signal for the traffic it will really see.
+    """
+    return WebsterBaseline(runner.spawn_rate_for(density)).handle_request
 
 
 def run_density_grid(runner, exporter, args) -> None:
@@ -80,7 +85,7 @@ def run_density_grid(runner, exporter, args) -> None:
                 runner.run_repeated(density, AIM_POLICY, repeats=args.repeats),
                 runner.run_repeated(
                     density, BASELINE_POLICY, repeats=args.repeats,
-                    request_handler=baseline_for(density),
+                    request_handler=baseline_for(runner, density),
                     simulator_right_of_way=True,
                 ),
             ])
@@ -95,7 +100,7 @@ def run_density_grid(runner, exporter, args) -> None:
     exporter.add_results([
         runner.run_scenario(
             density, BASELINE_POLICY,
-            request_handler=baseline_for(density),
+            request_handler=baseline_for(runner, density),
             # A signalised junction keeps its ordinary right-of-way rules;
             # only AIM replaces them.
             simulator_right_of_way=True,

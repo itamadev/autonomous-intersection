@@ -86,7 +86,3 @@ class ISimulationDriver(ABC):
         event will ever arrive for them. Empty by default.
         """
         return []
-
-
-
-

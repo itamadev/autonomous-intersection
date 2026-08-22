@@ -14,8 +14,7 @@ if TYPE_CHECKING:
     from src.network.intersection_network import IntersectionNetwork
 
 
-_APPROACH_DISTANCE_M = 50.0     # metres: start reservation process at this distance
-_LATE_ARRIVAL_THRESHOLD = 0.5   # seconds: re-request if arrival delta exceeds this
+_DEFAULT_LATE_ARRIVAL_THRESHOLD_S = 0.5
 
 
 class VehicleAgent:
@@ -43,8 +42,17 @@ class VehicleAgent:
         planner: TrajectoryPlanner,
         controller: SpeedController,
         network: Optional[IntersectionNetwork] = None,
+        late_arrival_threshold_s: float = _DEFAULT_LATE_ARRIVAL_THRESHOLD_S,
     ) -> None:
+        """
+        Args:
+            late_arrival_threshold_s: How far behind its confirmed slot a vehicle
+                                      may fall before it cancels and re-requests.
+                                      Must match the planner's arrival tolerance;
+                                      ScenarioRunner passes one value to both.
+        """
         self.vehicle_id = vehicle_id
+        self._late_arrival_threshold_s = late_arrival_threshold_s
         self._sim = sim
         self._planner = planner
         self._controller = controller
@@ -89,7 +97,7 @@ class VehicleAgent:
         """
         Track the intersection ahead while cruising.
 
-        The agent stays IDLE until it is within APPROACH_DISTANCE_M of a managed
+        The agent stays IDLE until it is within the approach distance of a managed
         junction; ScenarioRunner performs the actual request at that point, since
         it owns the DataCollector instrumentation around the protocol exchange.
         While cruising, speed control belongs to the simulator's own
@@ -176,7 +184,7 @@ class VehicleAgent:
         delta = sim_time - self._current_grant.confirmed_arrival_time
         state.late_arrival_delta = delta
 
-        if delta > _LATE_ARRIVAL_THRESHOLD and not state.is_in_junction:
+        if delta > self._late_arrival_threshold_s and not state.is_in_junction:
             self.send_cancel(self._target_manager, reason="late_arrival")
             state.reservation_status = ReservationStatus.IDLE
             self._sim.release_speed_control(self.vehicle_id)

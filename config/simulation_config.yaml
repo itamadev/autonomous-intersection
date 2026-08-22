@@ -15,7 +15,7 @@ tile_grid:
   tile_size_m: 2.2
 
 scheduling:
-  policy: "fifo"          # options: fifo | priority | greedy_lookahead
+  policy: "fifo"          # options: fifo | priority
   retry_buffer_seconds: 1.0
   late_arrival_threshold: 0.5
 

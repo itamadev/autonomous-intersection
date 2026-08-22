@@ -127,14 +127,6 @@ class WebsterBaseline:
         quadrant = ((bearing_degrees + 45.0) % 360.0) / 90.0
         return int(quadrant) % self._NUM_PHASES
 
-    def green_window_start(self, bearing_degrees: float) -> float:
-        """
-        Seconds into a cycle at which a vehicle on this bearing turns green.
-        Exposed so callers and tests can reason about the signal without
-        duplicating the phase arithmetic.
-        """
-        return self.phase_for_bearing(bearing_degrees) * self._green_duration
-
     @property
     def cycle_length(self) -> float:
         """Webster-optimal cycle length in seconds."""

@@ -30,7 +30,19 @@ _DEFAULTS: Dict[str, Any] = {
     "traffic_volume_csv": "config/traffic_volume.csv",
     "approach_distance_m": 50.0,
     "default_speed_ms": 8.0,
+    "retry_buffer_seconds": 1.0,
+    "late_arrival_threshold": 0.5,
+    "policy": "fifo",
 }
+
+# Demand in vehicles/hour for each named density level.
+_DEFAULT_DENSITIES: Dict[str, float] = {
+    "light": 200.0, "moderate": 500.0, "heavy": 900.0, "saturated": 1200.0,
+}
+
+# Scheduling policies that exist. PriorityPolicy is a documented stub, so naming
+# it here has to fail loudly rather than silently fall back to FIFO.
+_SUPPORTED_POLICIES = {"fifo"}
 
 
 class SimulationConfig:
@@ -137,13 +149,60 @@ class SimulationConfig:
         self._positive_int("scenario", "duration_seconds")
         self._positive_number("vehicle", "approach_distance_m")
         self._positive_number("vehicle", "default_speed_ms")
+        self._positive_number("scheduling", "retry_buffer_seconds")
+        self._positive_number("scheduling", "late_arrival_threshold")
 
         self._text("sumo", "config_file")
         self._text("sumo", "net_file")
         self._flag("sumo", "gui")
 
+        self._validate_policy()
+        self._validate_densities()
         self._top_level_text("traffic_volume_csv")
         self._validate_network()
+
+    def _validate_policy(self) -> None:
+        value = self._section("scheduling").get("policy")
+        if value is None:
+            return
+        if not isinstance(value, str):
+            self._problems.append(
+                f"'scheduling.policy' must be text, found {type(value).__name__}"
+            )
+        elif value.lower() not in _SUPPORTED_POLICIES:
+            supported = ", ".join(sorted(_SUPPORTED_POLICIES))
+            self._problems.append(
+                f"'scheduling.policy' is '{value}', which is not implemented. "
+                f"Supported: {supported}"
+            )
+
+    def _validate_densities(self) -> None:
+        """
+        Every named density must be a positive demand in vehicles per hour.
+
+        Unknown names are rejected rather than ignored: the sweep runs a fixed
+        set of levels, so a name outside it would silently never be run.
+        """
+        densities = self._section("scenario").get("densities")
+        if densities is None:
+            return
+        if not isinstance(densities, dict):
+            self._problems.append(
+                f"'scenario.densities' must be a mapping of level to "
+                f"vehicles/hour, found {type(densities).__name__}"
+            )
+            return
+        for name, value in densities.items():
+            label = f"scenario.densities.{name}"
+            if str(name).lower() not in _DEFAULT_DENSITIES:
+                known = ", ".join(sorted(_DEFAULT_DENSITIES))
+                self._problems.append(f"'{label}' is not a known level. Known: {known}")
+            elif isinstance(value, bool) or not isinstance(value, (int, float)):
+                self._problems.append(
+                    f"'{label}' must be a number, found {type(value).__name__}"
+                )
+            elif value <= 0:
+                self._problems.append(f"'{label}' must be greater than 0, found {value}")
 
     def _section(self, name: str) -> Dict[str, Any]:
         """Return a section as a mapping, recording a problem if it is not one."""
@@ -338,6 +397,35 @@ class SimulationConfig:
     @property
     def default_speed_ms(self) -> float:
         return float(self._get("vehicle", "default_speed_ms"))
+
+    @property
+    def retry_buffer_seconds(self) -> float:
+        """How far past its arrival a refused vehicle's retry window opens."""
+        return float(self._get("scheduling", "retry_buffer_seconds"))
+
+    @property
+    def late_arrival_threshold_s(self) -> float:
+        """Drift a granted vehicle tolerates before cancelling its reservation."""
+        return float(self._get("scheduling", "late_arrival_threshold"))
+
+    @property
+    def scheduling_policy(self) -> str:
+        """Name of the scheduling policy to run. Validated against what exists."""
+        return str(self._get("scheduling", "policy")).lower()
+
+    @property
+    def density_spawn_rates(self) -> Dict[str, float]:
+        """
+        Vehicles *per second* for each density level, keyed by lowercase name.
+
+        Returned in seconds because that is what VehicleSpawner's Poisson
+        process consumes; the file states the far more readable per-hour figure.
+        """
+        configured = self._section("scenario").get("densities") or {}
+        rates = dict(_DEFAULT_DENSITIES)
+        for name, value in configured.items():
+            rates[str(name).lower()] = float(value)
+        return {name: per_hour / 3600.0 for name, per_hour in rates.items()}
 
     @property
     def sumo_config_file(self) -> str:

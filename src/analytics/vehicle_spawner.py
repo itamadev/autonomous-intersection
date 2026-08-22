@@ -7,8 +7,6 @@ if TYPE_CHECKING:
     from src.sim_interface.i_sim_interface import ISimInterface
 
 
-
-
 class VehicleSpawner:
     """
     Controls vehicle entry into the simulation using a Poisson arrival process.

@@ -59,8 +59,9 @@ class _Series:
     def spreads(self, scenarios: Sequence[str]) -> List[float]:
         return [self._values.get(s, (0.0, 0.0))[1] for s in scenarios]
 
-    def covers(self, scenarios: Sequence[str]) -> bool:
-        return any(s in self._values for s in scenarios)
+    def has(self, scenario: str) -> bool:
+        """Whether this series carries a measurement for the given scenario."""
+        return scenario in self._values
 
 
 def _collect(exporter, metric: str) -> Dict[str, _Series]:
@@ -220,7 +221,7 @@ def _paired_bar_figure(
     """AIM against the baseline across the density levels, with error bars."""
     series = _collect(exporter, metric)
     scenarios = [s for s in DENSITY_ORDER
-                 if any(s in srs._values for srs in series.values())]
+                 if any(srs.has(s) for srs in series.values())]
     if not scenarios:
         return None
 
@@ -274,7 +275,7 @@ def _denial_rate_figure(exporter, path: Path) -> Optional[str]:
     series = _collect(exporter, "denial").get("FIFO")
     if series is None:
         return None
-    scenarios = [s for s in DENSITY_ORDER if s in series._values]
+    scenarios = [s for s in DENSITY_ORDER if series.has(s)]
     if not scenarios:
         return None
 

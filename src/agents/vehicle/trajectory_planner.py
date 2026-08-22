@@ -34,7 +34,7 @@ _SAMPLE_FRACTION_OF_TILE = 0.5
 # This is deliberately the same magnitude as VehicleAgent's late-arrival
 # threshold: a vehicle that drifts further than this cancels and re-requests
 # rather than relying on the padding.
-_ARRIVAL_TOLERANCE_S = 0.5
+_DEFAULT_ARRIVAL_TOLERANCE_S = 0.5
 
 # Longest a single tile may be held by one vehicle. A crossing at any plausible
 # speed takes a couple of seconds; anything beyond this means the planning speed
@@ -63,9 +63,27 @@ class TrajectoryPlanner:
     than of a point.
     """
 
-    def __init__(self, tile_grid: TileGrid, tick_duration: float = 0.05) -> None:
+    def __init__(
+        self,
+        tile_grid: TileGrid,
+        tick_duration: float = 0.05,
+        arrival_tolerance_s: float = _DEFAULT_ARRIVAL_TOLERANCE_S,
+    ) -> None:
+        """
+        Args:
+            tile_grid:           Grid the crossing path is mapped onto.
+            tick_duration:       Seconds per simulation tick.
+            arrival_tolerance_s: Slack added to each end of a tile's reserved
+                                 window. Should match VehicleAgent's
+                                 late-arrival threshold: a vehicle that drifts
+                                 further than the padding cancels instead, and
+                                 if the two disagree there is either a gap where
+                                 nothing protects the tile or a vehicle that
+                                 cancels while still inside its own reservation.
+        """
         self._grid = tile_grid
         self._tick_duration = tick_duration     # seconds per simulation tick
+        self._arrival_tolerance_s = arrival_tolerance_s
 
     @property
     def tick_duration(self) -> float:
@@ -115,7 +133,7 @@ class TrajectoryPlanner:
         # crossing plan.
         body_duration = min(vehicle_length / speed, _MAX_TILE_OCCUPANCY_S)
         step_m = self._grid.tile_size_m * _SAMPLE_FRACTION_OF_TILE
-        tolerance_ticks = int(_ARRIVAL_TOLERANCE_S / self._tick_duration)
+        tolerance_ticks = int(self._arrival_tolerance_s / self._tick_duration)
 
         occupied: set[TileTimePair] = set()
 

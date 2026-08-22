@@ -33,15 +33,3 @@ class ConflictDetector:
         table: ReservationTable,
     ) -> bool:
         return self.find_first_conflict(trajectory, table) is not None
-
-    def all_conflicts(
-        self,
-        trajectory: List[TileTimePair],
-        table: ReservationTable,
-    ) -> List[Tuple[TileTimePair, str]]:
-        """Return every conflicting (pair, owner) — useful for diagnostics."""
-        return [
-            (pair, table.owner(pair))
-            for pair in trajectory
-            if table.owner(pair) is not None
-        ]

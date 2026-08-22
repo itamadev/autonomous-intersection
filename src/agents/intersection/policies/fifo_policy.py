@@ -8,7 +8,7 @@ from src.protocol.reservation_grant import ReservationGrant
 from src.protocol.reservation_request import ReservationRequest
 from src.state.reservation_table import ReservationTable
 
-_RETRY_BUFFER_SECONDS = 1.0     # how far ahead to push the retry window on denial
+_DEFAULT_RETRY_BUFFER_SECONDS = 1.0
 
 
 class FIFOPolicy(ISchedulingPolicy):
@@ -20,8 +20,22 @@ class FIFOPolicy(ISchedulingPolicy):
     No priority differentiation between vehicle types.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self, retry_buffer_seconds: float = _DEFAULT_RETRY_BUFFER_SECONDS
+    ) -> None:
+        """
+        Args:
+            retry_buffer_seconds: How far past a vehicle's requested arrival to
+                                  put its retry window when the slot is taken.
+                                  Configurable because it trades responsiveness
+                                  against request churn.
+        """
+        if retry_buffer_seconds <= 0:
+            raise ValueError(
+                f"retry_buffer_seconds must be positive, got {retry_buffer_seconds}."
+            )
         self._detector = ConflictDetector()
+        self._retry_buffer_seconds = retry_buffer_seconds
 
     def evaluate(
         self,
@@ -44,7 +58,7 @@ class FIFOPolicy(ISchedulingPolicy):
             )
 
         conflicting_pair, blocking_vehicle = conflict
-        earliest_retry = request.arrival_time + _RETRY_BUFFER_SECONDS
+        earliest_retry = request.arrival_time + self._retry_buffer_seconds
         return ReservationDeny(
             vehicle_id=request.vehicle_id,
             request_id=request.request_id,

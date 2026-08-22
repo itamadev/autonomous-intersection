@@ -7,10 +7,6 @@ from src.analytics.scenario_metrics import ScenarioMetrics
 from src.analytics.scenario_summary import ScenarioSummary
 
 
-
-
-
-
 class MetricsAggregator:
     """
     Computes summary statistics from a DataCollector after a scenario run.

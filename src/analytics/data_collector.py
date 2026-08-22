@@ -8,12 +8,6 @@ from src.analytics.grant_event import GrantEvent
 from src.analytics.throughput_snapshot import ThroughputSnapshot
 
 
-
-
-
-
-
-
 class DataCollector:
     """
     Observer that records all protocol events.
