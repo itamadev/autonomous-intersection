@@ -129,10 +129,13 @@ needs SUMO, and it skips cleanly without it.
 
 | Policy | Status | Description |
 |---|---|---|
-| `FIFOPolicy` | ✅ Implemented | First-come, first-served |
+| `FIFOPolicy` | ✅ Implemented | First-come, first-served — the policy the study measures |
+| `PriorityPolicy` | ✅ Implemented | Emergency traffic pre-empts reservations held by ordinary vehicles |
 | `WebsterBaseline` | ✅ Implemented | Fixed-signal comparison baseline |
-| `PriorityPolicy` | 🔧 Stub | Emergency vehicle pre-emption |
-| `GreedyLookAhead` | 🔧 Planned | Throughput-optimised grant decisions |
+
+Select one with `scheduling.policy` in `config/simulation_config.yaml`. Emergency
+traffic appears only when `vehicle.emergency_share` is above zero, so the headline
+comparison is unaffected by the feature existing.
 
 ---
 

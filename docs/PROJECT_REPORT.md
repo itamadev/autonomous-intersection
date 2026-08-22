@@ -257,6 +257,7 @@ approach), `ReservationGrant` (confirmed arrival, speed profile, reserved tiles)
 | `IntersectionManager` | Accepts requests, delegates to the policy, atomically reserves tiles |
 | `ConflictDetector` | Stateless: given a trajectory and a table, finds the first conflict |
 | `FIFOPolicy` | First-come-first-served scheduling — the policy under evaluation |
+| `PriorityPolicy` | As FIFO, but emergency traffic pre-empts ordinary reservations |
 
 ### World-model layer
 
@@ -570,7 +571,7 @@ their reserved slots almost exactly), and the collision control run.
 | CARLA installation (MEDIUM) | **Eliminated** by the platform switch |
 | Ubuntu delay cascade (HIGH) | **Eliminated** — no Ubuntu machine was ever needed |
 | Turn trajectory planning (MEDIUM) | **Solved** — SUMO's internal lane shapes give real turning arcs |
-| Scope creep (HIGH) | **Contained** — optional policies remain deliberate stubs |
+| Scope creep (HIGH) | **Contained** — the core comparison was delivered first; `PriorityPolicy` was added afterwards, without changing it |
 | Test coverage (MEDIUM) | **Exceeded** — 95% |
 | AIM losing at saturation (LOW) | **Did not occur** — saturation was its best result |
 
@@ -755,14 +756,14 @@ tuned quantity.
 | Direction | Why it matters |
 |---|---|
 | **Mixed traffic** | Human-driven vehicles that cannot reserve. Relaxing the study's strongest assumption, and the most valuable next step |
-| **`PriorityPolicy`** | Emergency pre-emption, releasing conflicting reservations. The stub and the seam already exist |
-| **`GreedyLookAhead`** | Throughput-optimised granting; would give a third curve to compare against FIFO |
 | **More geometries** | Asymmetric junctions, more arms, different spacing |
 | **Formal safety argument** | Move zero-collision from demonstrated to proven |
 
-The `ISchedulingPolicy` and `ISimulationDriver` seams mean each of the first three
-is an added class rather than a modification — the Open/Closed principle doing the
-work it was put there to do.
+The `ISchedulingPolicy` and `ISimulationDriver` seams mean each is an added class
+rather than a modification — the Open/Closed principle doing the work it was put
+there to do. `PriorityPolicy` was added exactly that way: emergency pre-emption
+required no change to `IntersectionManager`, the protocol messages gained two
+optional fields, and `FIFOPolicy` was untouched.
 
 ---
 
