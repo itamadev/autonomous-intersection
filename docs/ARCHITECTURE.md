@@ -296,7 +296,7 @@ saturation region, where the two controllers differ most, unsampled.
 report what AIM does with it. That answers a different and complementary question — not
 "how do the controllers scale" but "what would this junction have looked like on a real
 evening". It is the natural bridge from a parameter sweep to a claim about actual
-traffic, and it is the outstanding piece of the evaluation (see PLAN.md §2.9).
+traffic; see RESULTS.md §3.6 for the calibrated peak-hour run it feeds.
 
 `VehicleSpawner` already accepts an arbitrary spawn rate, so the wiring is a matter of
 sourcing that rate from `TrafficVolumeConfig` rather than from `DENSITY_SPAWN_RATES`;

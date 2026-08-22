@@ -25,9 +25,6 @@ from src.analytics.traffic_density import DENSITY_SPAWN_RATES, TrafficDensity
 from src.config.simulation_config import SimulationConfig
 
 
-
-
-
 # Type alias for the request handler seam (AIM network or Webster baseline)
 RequestHandler = Callable[
     [ReservationRequest, float],
@@ -35,8 +32,9 @@ RequestHandler = Callable[
 ]
 
 THROUGHPUT_INTERVAL_TICKS = 200  # record throughput every 10s at 20 ticks/s
-APPROACH_DISTANCE_M = 50.0       # request sent when within this distance
-DEFAULT_SPEED_MS = 8.0           # m/s (~29 km/h)
+DEFAULT_APPROACH_DISTANCE_M = 50.0   # request sent when within this distance
+DEFAULT_SPEED_MS = 8.0               # m/s (~29 km/h)
+DEFAULT_LATE_ARRIVAL_THRESHOLD_S = 0.5
 
 
 class ScenarioRunner:
@@ -49,7 +47,7 @@ class ScenarioRunner:
       3. Run the full tick loop for scenario_duration_s seconds
       4. Aggregate and store ScenarioMetrics
 
-    Tick loop order (per PLAN.md / ARCHITECTURE.md):
+    Tick loop order (see ARCHITECTURE.md §4):
       1. world_state_provider.refresh()
       2. VehicleSpawner.check_spawn() — spawn new vehicles
       3. _tick_agents()              — send requests, delegate to agent FSM
@@ -79,6 +77,10 @@ class ScenarioRunner:
         scenario_duration_s: int = 300,
         rng_seed: Optional[int] = 42,
         driver: Optional[ISimulationDriver] = None,
+        approach_distance_m: float = DEFAULT_APPROACH_DISTANCE_M,
+        default_speed_ms: float = DEFAULT_SPEED_MS,
+        late_arrival_threshold_s: float = DEFAULT_LATE_ARRIVAL_THRESHOLD_S,
+        density_spawn_rates: Optional[Dict[TrafficDensity, float]] = None,
     ) -> None:
         """
         Args:
@@ -92,6 +94,15 @@ class ScenarioRunner:
             driver:              World-model strategy. Defaults to MockDriver, so a
                                  runner built on SimMock needs no extra wiring; pass
                                  a SumoDriver for a live SUMO run.
+            approach_distance_m: How close a vehicle must be before it requests.
+            default_speed_ms:    Floor for the speed a crossing is planned at.
+            late_arrival_threshold_s:
+                                 Drift a granted vehicle tolerates before it
+                                 cancels. Passed to both the agents and the
+                                 planner so the reservation window and the
+                                 cancellation rule cannot disagree.
+            density_spawn_rates: Arrival rate per density level, vehicles per
+                                 second. Defaults to the standard sweep.
         """
         self._sim = sim
         self._network = network
@@ -100,6 +111,10 @@ class ScenarioRunner:
         self._tick_rate = tick_rate
         self._scenario_duration_s = scenario_duration_s
         self._rng_seed = rng_seed
+        self._approach_distance_m = approach_distance_m
+        self._default_speed_ms = default_speed_ms
+        self._late_arrival_threshold_s = late_arrival_threshold_s
+        self._density_spawn_rates = density_spawn_rates or dict(DENSITY_SPAWN_RATES)
 
         self._collector = DataCollector()
         self._aggregator = MetricsAggregator()
@@ -111,7 +126,10 @@ class ScenarioRunner:
         self._intersection_cleared_counts: Dict[str, int] = {}
         self._spawner: Optional[VehicleSpawner] = None
         self._controller = SpeedController(sim)
-        self._planner = TrajectoryPlanner(self._tile_grid, 1.0 / tick_rate)
+        self._planner = TrajectoryPlanner(
+            self._tile_grid, 1.0 / tick_rate,
+            arrival_tolerance_s=late_arrival_threshold_s,
+        )
         self._driver = driver or MockDriver(
             network=network, tile_grid=self._tile_grid, planner=self._planner
         )
@@ -156,7 +174,7 @@ class ScenarioRunner:
             ScenarioMetrics for this run. Also appended to self._results.
         """
         return self._run(
-            spawn_rate=DENSITY_SPAWN_RATES[density],
+            spawn_rate=self._density_spawn_rates[density],
             scenario_name=density.name.capitalize(),
             policy_name=policy_name,
             request_handler=request_handler,
@@ -358,6 +376,16 @@ class ScenarioRunner:
         """Read-only view of accumulated ScenarioMetrics."""
         return list(self._results)
 
+    def spawn_rate_for(self, density: TrafficDensity) -> float:
+        """
+        Arrival rate this runner uses for a density level, vehicles per second.
+
+        Exposed so a baseline controller is calibrated to the demand actually
+        being run. Reading the module default instead would time the signal for
+        one demand while the simulation ran at another.
+        """
+        return self._density_spawn_rates[density]
+
     @property
     def network(self) -> IntersectionNetwork:
         """The intersection network this runner drives."""
@@ -455,6 +483,7 @@ class ScenarioRunner:
             planner=self._planner,
             controller=self._controller,
             network=self._network,
+            late_arrival_threshold_s=self._late_arrival_threshold_s,
         )
         agent.set_cancel_observer(self._collector.notify_cancel)
         self._agents[vehicle_id] = agent
@@ -521,7 +550,7 @@ class ScenarioRunner:
         handler: RequestHandler,
     ) -> None:
         """
-        Send a ReservationRequest if the vehicle is within APPROACH_DISTANCE_M
+        Send a ReservationRequest if the vehicle is within the approach distance
         of its current target intersection and is in IDLE or DENIED state.
 
         This is the single call site for:
@@ -544,7 +573,7 @@ class ScenarioRunner:
         dist = self._driver.distance_to_intersection(
             vehicle_id, state, manager.intersection_id
         )
-        if dist is None or dist > APPROACH_DISTANCE_M:
+        if dist is None or dist > self._approach_distance_m:
             return
 
         # Plan for the speed the vehicle will be doing when it crosses, not the
@@ -552,7 +581,7 @@ class ScenarioRunner:
         # barely moving, and planning at its current crawl both misstates its
         # arrival and inflates how long its body covers each tile — the tile is
         # held for length/speed seconds, which diverges as speed approaches zero.
-        speed = max(state.speed, DEFAULT_SPEED_MS)
+        speed = max(state.speed, self._default_speed_ms)
         trajectory = self._driver.build_trajectory(
             vehicle_id, state, manager.intersection_id, sim_time, dist, speed
         )
@@ -697,14 +726,11 @@ def make_scenario_runner(
         Fully configured ScenarioRunner ready for run_scenario() calls.
     """
     from src.sim_interface.sim_mock import SimMock
-    from src.network.factory import IntersectionNetworkFactory
-    from src.agents.intersection.policies.fifo_policy import FIFOPolicy
-    from src.analytics.mock_driver import MockDriver
-    from src.analytics.sumo_driver import SumoDriver
 
     if not isinstance(config, SimulationConfig):
         config = SimulationConfig(config or {})
 
+    owns_sim = sim is None
     if sim is None:
         if use_sumo:
             from src.sim_interface.sumo_adapter import SumoAdapter
@@ -718,6 +744,27 @@ def make_scenario_runner(
             sim = SimMock()
             sim.connect()
 
+    try:
+        return _assemble_runner(config, sim, use_sumo)
+    except Exception:
+        # A simulator started here must not outlive a failed build. Anything
+        # after connect() can raise — an unreadable network file, an invalid
+        # topology — and without this the SUMO process is orphaned with no
+        # handle left to close it.
+        if owns_sim:
+            sim.disconnect()
+        raise
+
+
+def _assemble_runner(
+    config: SimulationConfig, sim: ISimInterface, use_sumo: bool
+) -> ScenarioRunner:
+    """Build the object graph around an already-connected simulator."""
+    from src.agents.intersection.policies.fifo_policy import FIFOPolicy
+    from src.analytics.mock_driver import MockDriver
+    from src.analytics.sumo_driver import SumoDriver
+    from src.network.factory import IntersectionNetworkFactory
+
     tile_grid = TileGrid(
         rows=config.tile_rows,
         cols=config.tile_cols,
@@ -725,17 +772,27 @@ def make_scenario_runner(
     )
 
     network = IntersectionNetworkFactory.build(
-        policy_factory=FIFOPolicy,
+        policy_factory=lambda: FIFOPolicy(
+            retry_buffer_seconds=config.retry_buffer_seconds
+        ),
         net_file=config.sumo_net_file if use_sumo else None,
         network_config=config.network_section,
     )
 
-    planner = TrajectoryPlanner(tile_grid, config.tick_duration)
+    planner = TrajectoryPlanner(
+        tile_grid, config.tick_duration,
+        arrival_tolerance_s=config.late_arrival_threshold_s,
+    )
     driver: ISimulationDriver = (
         SumoDriver(sim=sim, network=network, tile_grid=tile_grid, planner=planner)
         if use_sumo
         else MockDriver(network=network, tile_grid=tile_grid, planner=planner)
     )
+
+    rates = {
+        density: config.density_spawn_rates[density.name.lower()]
+        for density in TrafficDensity
+    }
 
     return ScenarioRunner(
         sim=sim,
@@ -746,4 +803,8 @@ def make_scenario_runner(
         scenario_duration_s=config.scenario_duration_s,
         rng_seed=42,
         driver=driver,
+        approach_distance_m=config.approach_distance_m,
+        default_speed_ms=config.default_speed_ms,
+        late_arrival_threshold_s=config.late_arrival_threshold_s,
+        density_spawn_rates=rates,
     )

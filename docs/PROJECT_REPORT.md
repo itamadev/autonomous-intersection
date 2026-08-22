@@ -14,7 +14,6 @@ record:
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Full design reference — layers, components, design decisions, edge cases |
 | [RESULTS.md](RESULTS.md) | Full evaluation — method, analysis, threats to validity |
-| [PLAN.md](PLAN.md) | Development plan and phase-by-phase status |
 | [SPEAKER_NOTES.md](SPEAKER_NOTES.md) | Mid-semester design review, as delivered (CARLA-era; historical) |
 | [../README.md](../README.md) | Installation and usage |
 

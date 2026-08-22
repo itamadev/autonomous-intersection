@@ -5,9 +5,9 @@ A reservation-based multi-agent intersection management system built on SUMO + T
 Vehicles negotiate passage through intersections via a tile-grid scheduling protocol,
 replacing conventional traffic signals entirely.
 
-> The project was originally scoped around CARLA; see [docs/PLAN.md](docs/PLAN.md) for the
-> rationale behind switching to SUMO. `docs/SPEAKER_NOTES.md` is left as a historical record
-> of the CARLA-era design review.
+> The project was originally scoped around CARLA; [docs/PROJECT_REPORT.md](docs/PROJECT_REPORT.md)
+> §2.4 gives the rationale for switching to SUMO. `docs/SPEAKER_NOTES.md` is left as a
+> historical record of the CARLA-era design review.
 
 ---
 
@@ -101,7 +101,7 @@ autonomous-intersection-manager/
 │   └── analytics/               # DataCollector, MetricsAggregator, ScenarioRunner,
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
-├── docs/                        # ARCHITECTURE.md, PLAN.md, RESULTS.md
+├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
 ├── tests/                       # 386 tests, 95% coverage
 ├── main.py
 └── requirements.txt
