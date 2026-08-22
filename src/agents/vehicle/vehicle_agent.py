@@ -261,6 +261,28 @@ class VehicleAgent:
         """
         self._cancel_observer = observer
 
+    def on_preempted(self, state: VehicleState) -> None:
+        """
+        Give up a reservation that a higher-priority vehicle has taken over.
+
+        The agent must be told: its tiles are already gone, and a vehicle still
+        following a granted speed profile would drive into space now reserved
+        for the vehicle that displaced it.
+
+        A vehicle already inside the junction is left alone. It cannot stop
+        there, and the space it occupies is space the emergency vehicle's own
+        trajectory had to be clear of to be granted; braking mid-junction would
+        create the obstruction the hand-over was meant to avoid.
+        """
+        if state.is_in_junction:
+            return
+
+        self._current_grant = None
+        self._current_deny = None
+        self._pending_request_id = None
+        state.reservation_status = ReservationStatus.IDLE
+        self._hold_at_stop_line(state)
+
     def send_cancel(self, manager: IntersectionManager, reason: str = "") -> None:
         if self._pending_request_id:
             cancel = ReservationCancel(

@@ -1,7 +1,9 @@
 from __future__ import annotations
 import random
+from dataclasses import replace
 from typing import TYPE_CHECKING, List, Optional, Tuple
 from src.analytics.spawn_config import SpawnConfig
+from src.protocol.vehicle_priority import VehiclePriority
 
 if TYPE_CHECKING:
     from src.sim_interface.i_sim_interface import ISimInterface
@@ -45,6 +47,8 @@ class VehicleSpawner:
         spawn_configs: Optional[List[SpawnConfig]] = None,
         seed: Optional[int] = None,
         start_time: float = 0.0,
+        emergency_share: float = 0.0,
+        emergency_blueprint_id: str = "emergency_vehicle",
     ) -> None:
         """
         Args:
@@ -55,7 +59,16 @@ class VehicleSpawner:
             seed:          Optional RNG seed for reproducibility across runs.
             start_time:    Simulation time this scenario begins at. Spawn times
                            are absolute, so the epoch has to be stated.
+            emergency_share: Fraction of vehicles spawned as emergency traffic,
+                           0.0 to 1.0. Defaults to none, so a run that does not
+                           ask for emergency vehicles is unaffected by their
+                           existence.
+            emergency_blueprint_id: Vehicle type used for emergency spawns.
         """
+        if not 0.0 <= emergency_share <= 1.0:
+            raise ValueError(
+                f"emergency_share must be between 0 and 1, got {emergency_share}."
+            )
         self._rate = spawn_rate
         self._sim = sim
         self._configs = spawn_configs or list(self.DEFAULT_SPAWN_CONFIGS)
@@ -63,12 +76,16 @@ class VehicleSpawner:
         self._next_spawn_time: float = start_time + self._draw_next_interval()
         self._config_index: int = 0
         self._spawned_count: int = 0
+        self._emergency_share = emergency_share
+        self._emergency_blueprint_id = emergency_blueprint_id
 
     def reset(
         self,
         spawn_rate: float,
         seed: Optional[int] = None,
         start_time: float = 0.0,
+        emergency_share: float = 0.0,
+        emergency_blueprint_id: str = "emergency_vehicle",
     ) -> None:
         """
         Reset for a new scenario run with a different density.
@@ -109,6 +126,7 @@ class VehicleSpawner:
 
         config = self._configs[self._config_index % len(self._configs)]
         self._config_index += 1
+        config = self._maybe_promote_to_emergency(config)
 
         vehicle_id = self._sim.spawn_vehicle(
             blueprint_id=config.blueprint_id,
@@ -117,6 +135,23 @@ class VehicleSpawner:
         self._spawned_count += 1
         self._next_spawn_time = sim_time + self._draw_next_interval()
         return vehicle_id, config
+
+    def _maybe_promote_to_emergency(self, config: SpawnConfig) -> SpawnConfig:
+        """
+        Turn this spawn into emergency traffic with probability emergency_share.
+
+        Drawn from the spawner's own seeded RNG so a run stays reproducible: the
+        same seed yields the same vehicles with the same priorities.
+        """
+        if self._emergency_share <= 0.0:
+            return config
+        if self._rng.random() >= self._emergency_share:
+            return config
+        return replace(
+            config,
+            blueprint_id=self._emergency_blueprint_id,
+            priority=VehiclePriority.EMERGENCY,
+        )
 
     @property
     def spawned_count(self) -> int:

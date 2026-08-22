@@ -34,6 +34,7 @@ class IntersectionManager:
         self._grants: Dict[str, ReservationGrant] = {}   # request_id → grant
         self._deny_count: int = 0
         self._grant_count: int = 0
+        self._preempted: List[str] = []
 
     # ------------------------------------------------------------------
     # Core protocol handling
@@ -52,6 +53,15 @@ class IntersectionManager:
 
         if isinstance(result, ReservationGrant):
             try:
+                # Displace anyone the policy named before reserving over their
+                # slots. Recorded so the caller can tell them: a vehicle whose
+                # reservation vanished without notice would keep driving on a
+                # grant it no longer holds, straight into the space just given
+                # away.
+                for displaced in result.preempted_vehicle_ids:
+                    self._release_vehicle(displaced)
+                    self._preempted.append(displaced)
+
                 self._table.reserve(request.vehicle_id, request.trajectory)
                 result.intersection_id = self.intersection_id
                 self._grants[request.request_id] = result
@@ -75,10 +85,26 @@ class IntersectionManager:
     def handle_cancel(self, cancel: ReservationCancel) -> int:
         """Free reserved tiles and return the number of slots released."""
         self._grants.pop(cancel.request_id, None)
-        return self._table.release(cancel.vehicle_id)
+        return self._release_vehicle(cancel.vehicle_id)
 
     def on_vehicle_cleared(self, vehicle_id: str) -> int:
         """Call when a vehicle has fully exited the intersection."""
+        return self._release_vehicle(vehicle_id)
+
+    def drain_preemptions(self) -> List[str]:
+        """
+        Vehicles displaced since this was last called, and clear the record.
+
+        Drained rather than accumulated so each displacement is delivered once.
+        The caller is responsible for telling those vehicles; until it does,
+        they still believe they hold a grant.
+        """
+        displaced, self._preempted = self._preempted, []
+        return displaced
+
+    def _release_vehicle(self, vehicle_id: str) -> int:
+        """Free a vehicle's slots and drop whatever the policy remembered of it."""
+        self._policy.forget(vehicle_id)
         return self._table.release(vehicle_id)
 
     # ------------------------------------------------------------------
@@ -99,6 +125,8 @@ class IntersectionManager:
         """
         self._table.clear()
         self._grants.clear()
+        self._preempted.clear()
+        self._policy.reset()
         self._grant_count = 0
         self._deny_count = 0
 

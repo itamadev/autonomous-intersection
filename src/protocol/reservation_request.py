@@ -3,6 +3,7 @@ import uuid
 import time
 from dataclasses import dataclass, field
 from typing import List
+from src.protocol.vehicle_priority import VehiclePriority
 from src.state.tile_time_pair import TileTimePair
 
 
@@ -23,6 +24,7 @@ class ReservationRequest:
     timestamp: float = field(default_factory=time.time)
     approach_id: str = ""       # road the vehicle is approaching on
     approach_bearing: float = 0.0   # direction of travel, degrees, 0 = North
+    priority: VehiclePriority = VehiclePriority.NORMAL
     """
     Which arm of the intersection the vehicle is arriving from, as an
     identifier and as a compass bearing.

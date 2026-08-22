@@ -21,6 +21,16 @@
            length="4.5" width="2.0" minGap="2.5" maxSpeed="13.9"
            carFollowModel="Krauss"/>
 
+    <!--
+      Emergency traffic. Same dynamics as ordinary vehicles so any measured
+      difference comes from the scheduling policy rather than from the vehicle
+      being faster; only the class and the colour differ. vClass "emergency"
+      is what makes it render distinctly in sumo-gui.
+    -->
+    <vType id="emergency_vehicle" accel="2.6" decel="4.5" sigma="0.0"
+           length="4.5" width="2.0" minGap="2.5" maxSpeed="13.9"
+           carFollowModel="Krauss" vClass="emergency" color="1,0,0"/>
+
     <!-- index 0: west -> east along the southern side  (INT_01 then INT_02) -->
     <route id="approach_0" edges="W1_INT_01 INT_01_INT_02 INT_02_E2"/>
     <!-- index 1: east -> west along the southern side  (INT_02 then INT_01) -->

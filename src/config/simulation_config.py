@@ -33,6 +33,7 @@ _DEFAULTS: Dict[str, Any] = {
     "retry_buffer_seconds": 1.0,
     "late_arrival_threshold": 0.5,
     "policy": "fifo",
+    "emergency_share": 0.0,
 }
 
 # Demand in vehicles/hour for each named density level.
@@ -40,9 +41,9 @@ _DEFAULT_DENSITIES: Dict[str, float] = {
     "light": 200.0, "moderate": 500.0, "heavy": 900.0, "saturated": 1200.0,
 }
 
-# Scheduling policies that exist. PriorityPolicy is a documented stub, so naming
-# it here has to fail loudly rather than silently fall back to FIFO.
-_SUPPORTED_POLICIES = {"fifo"}
+# Scheduling policies that exist. Naming anything else fails loudly rather than
+# silently falling back to FIFO and reporting the results as that policy's.
+_SUPPORTED_POLICIES = {"fifo", "priority"}
 
 
 class SimulationConfig:
@@ -149,6 +150,7 @@ class SimulationConfig:
         self._positive_int("scenario", "duration_seconds")
         self._positive_number("vehicle", "approach_distance_m")
         self._positive_number("vehicle", "default_speed_ms")
+        self._fraction("vehicle", "emergency_share")
         self._positive_number("scheduling", "retry_buffer_seconds")
         self._positive_number("scheduling", "late_arrival_threshold")
 
@@ -241,6 +243,21 @@ class SimulationConfig:
             )
         elif value <= 0:
             self._problems.append(f"'{section}.{key}' must be greater than 0, found {value}")
+
+    def _fraction(self, section: str, key: str) -> None:
+        """A proportion: a number from 0 to 1 inclusive."""
+        value = self._section(section).get(key)
+        if value is None:
+            return
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            self._problems.append(
+                f"'{section}.{key}' must be a number, "
+                f"found {type(value).__name__} ({value!r})"
+            )
+        elif not 0.0 <= value <= 1.0:
+            self._problems.append(
+                f"'{section}.{key}' must be between 0 and 1, found {value}"
+            )
 
     def _text(self, section: str, key: str) -> None:
         value = self._section(section).get(key)
@@ -426,6 +443,16 @@ class SimulationConfig:
         for name, value in configured.items():
             rates[str(name).lower()] = float(value)
         return {name: per_hour / 3600.0 for name, per_hour in rates.items()}
+
+    @property
+    def emergency_share(self) -> float:
+        """
+        Fraction of vehicles spawned as emergency traffic.
+
+        Zero by default, so the headline comparison is unaffected by the feature
+        existing. Emergency traffic only appears when a run asks for it.
+        """
+        return float(self._get("vehicle", "emergency_share"))
 
     @property
     def sumo_config_file(self) -> str:

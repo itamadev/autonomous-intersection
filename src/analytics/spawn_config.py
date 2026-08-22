@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from src.protocol.vehicle_priority import VehiclePriority
+
 
 @dataclass(frozen=True)
 class SpawnConfig:
@@ -22,3 +24,4 @@ class SpawnConfig:
     dest_y: float
     spawn_point_index: int
     blueprint_id: str = "aim_vehicle"
+    priority: VehiclePriority = VehiclePriority.NORMAL

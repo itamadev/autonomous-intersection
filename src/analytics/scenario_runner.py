@@ -17,6 +17,7 @@ from src.agents.vehicle.speed_controller import SpeedController
 from src.protocol.reservation_deny import ReservationDeny
 from src.protocol.reservation_grant import ReservationGrant
 from src.protocol.reservation_request import ReservationRequest
+from src.protocol.vehicle_priority import VehiclePriority
 from src.state.tile_grid import TileGrid
 from src.state.traffic_volume_config import TrafficVolumeConfig
 from src.state.reservation_status import ReservationStatus
@@ -81,6 +82,7 @@ class ScenarioRunner:
         default_speed_ms: float = DEFAULT_SPEED_MS,
         late_arrival_threshold_s: float = DEFAULT_LATE_ARRIVAL_THRESHOLD_S,
         density_spawn_rates: Optional[Dict[TrafficDensity, float]] = None,
+        emergency_share: float = 0.0,
     ) -> None:
         """
         Args:
@@ -115,6 +117,7 @@ class ScenarioRunner:
         self._default_speed_ms = default_speed_ms
         self._late_arrival_threshold_s = late_arrival_threshold_s
         self._density_spawn_rates = density_spawn_rates or dict(DENSITY_SPAWN_RATES)
+        self._emergency_share = emergency_share
 
         self._collector = DataCollector()
         self._aggregator = MetricsAggregator()
@@ -123,6 +126,7 @@ class ScenarioRunner:
 
         # Per-scenario mutable state — reset in _reset_scenario()
         self._agents: Dict[str, VehicleAgent] = {}
+        self._vehicle_priority: Dict[str, VehiclePriority] = {}
         self._intersection_cleared_counts: Dict[str, int] = {}
         self._spawner: Optional[VehicleSpawner] = None
         self._controller = SpeedController(sim)
@@ -430,6 +434,7 @@ class ScenarioRunner:
         self._agents.clear()
 
         self._collector.reset()
+        self._vehicle_priority.clear()
         # Managers carry grant/deny counters and a table of live reservations.
         # Left alone they accumulate across every scenario in the process, so
         # denial_rate and the network repr report lifetime totals rather than
@@ -449,6 +454,7 @@ class ScenarioRunner:
                 sim=self._sim,
                 seed=run_seed,
                 start_time=start_time,
+                emergency_share=self._emergency_share,
             )
         else:
             self._spawner.reset(spawn_rate, seed=run_seed, start_time=start_time)
@@ -472,6 +478,7 @@ class ScenarioRunner:
             return
 
         vehicle_id, config = result
+        self._vehicle_priority[vehicle_id] = config.priority
         self._network.register_vehicle_route(
             vehicle_id,
             config.spawn_x, config.spawn_y,
@@ -541,6 +548,24 @@ class ScenarioRunner:
                 state.reservation_status = ReservationStatus.IDLE
                 self._driver.after_clearance(vehicle_id, state, route_now)
 
+        self._notify_preempted_vehicles()
+
+    def _notify_preempted_vehicles(self) -> None:
+        """
+        Tell every vehicle whose reservation was taken over this tick.
+
+        Delivered after all agents have ticked so a vehicle displaced part-way
+        through the loop is not left holding a grant for the rest of it.
+        """
+        for vehicle_id in self._network.drain_preemptions():
+            agent = self._agents.get(vehicle_id)
+            if agent is None:
+                continue
+            try:
+                agent.on_preempted(self._wsp.get(vehicle_id))
+            except KeyError:
+                continue        # already gone from the world this tick
+
     def _maybe_send_request(
         self,
         vehicle_id: str,
@@ -599,6 +624,9 @@ class ScenarioRunner:
             trajectory=trajectory,
             approach_id=state.road_id,
             approach_bearing=state.heading,
+            priority=self._vehicle_priority.get(
+                vehicle_id, VehiclePriority.NORMAL
+            ),
         )
 
         # The agent must know who it is negotiating with before the response
@@ -648,6 +676,7 @@ class ScenarioRunner:
         for vehicle_id in to_remove:
             self._network.deregister_vehicle(vehicle_id)
             self._sim.destroy_vehicle(vehicle_id)
+            self._vehicle_priority.pop(vehicle_id, None)
             del self._agents[vehicle_id]
 
     # ------------------------------------------------------------------
@@ -756,11 +785,26 @@ def make_scenario_runner(
         raise
 
 
+def _policy_factory(config: SimulationConfig):
+    """
+    Build the factory for the configured scheduling policy.
+
+    A factory rather than an instance because each intersection needs its own
+    policy object: a policy that remembers anything about the vehicles it has
+    granted must not share that memory across junctions.
+    """
+    from src.agents.intersection.policies.fifo_policy import FIFOPolicy
+    from src.agents.intersection.policies.priority_policy import PriorityPolicy
+
+    policies = {"fifo": FIFOPolicy, "priority": PriorityPolicy}
+    policy_class = policies[config.scheduling_policy]
+    return lambda: policy_class(retry_buffer_seconds=config.retry_buffer_seconds)
+
+
 def _assemble_runner(
     config: SimulationConfig, sim: ISimInterface, use_sumo: bool
 ) -> ScenarioRunner:
     """Build the object graph around an already-connected simulator."""
-    from src.agents.intersection.policies.fifo_policy import FIFOPolicy
     from src.analytics.mock_driver import MockDriver
     from src.analytics.sumo_driver import SumoDriver
     from src.network.factory import IntersectionNetworkFactory
@@ -772,9 +816,7 @@ def _assemble_runner(
     )
 
     network = IntersectionNetworkFactory.build(
-        policy_factory=lambda: FIFOPolicy(
-            retry_buffer_seconds=config.retry_buffer_seconds
-        ),
+        policy_factory=_policy_factory(config),
         net_file=config.sumo_net_file if use_sumo else None,
         network_config=config.network_section,
     )
@@ -807,4 +849,5 @@ def _assemble_runner(
         default_speed_ms=config.default_speed_ms,
         late_arrival_threshold_s=config.late_arrival_threshold_s,
         density_spawn_rates=rates,
+        emergency_share=config.emergency_share,
     )

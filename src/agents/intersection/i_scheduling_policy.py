@@ -16,9 +16,9 @@ class ISchedulingPolicy(ABC):
     it in IntersectionManager — no other code changes needed (Open/Closed).
 
     Current implementations:
-      - FIFOPolicy        : first-come, first-served
-      - PriorityPolicy    : emergency vehicles pre-empt existing grants  [stub]
-      - GreedyLookAhead   : optimises intersection throughput             [stub]
+      - FIFOPolicy     : first-come, first-served
+      - PriorityPolicy : emergency vehicles pre-empt reservations held by
+                         ordinary traffic
     """
 
     @abstractmethod
@@ -33,4 +33,28 @@ class ISchedulingPolicy(ABC):
         and return either a Grant or a Deny.
 
         Must not mutate the table — mutation is the manager's responsibility.
+        A policy that needs an existing reservation released names its holder in
+        the grant's preempted_vehicle_ids; the manager performs the release.
+        """
+
+    def reset(self) -> None:      # noqa: B027 - optional hook, not abstract
+        """
+        Discard any per-scenario state before a new run.
+
+        A no-op by default, since a policy that decides from the table alone
+        carries nothing. Policies that remember something about the vehicles
+        they have granted override this so state cannot leak between scenarios,
+        which is exactly the defect the managers themselves once had.
+
+        Deliberately concrete rather than abstract: a stateless policy has
+        nothing to reset, and forcing every implementation to write an empty
+        override would be noise.
+        """
+
+    def forget(self, vehicle_id: str) -> None:   # noqa: B027 - optional hook
+        """
+        Discard anything remembered about one vehicle, once it holds nothing.
+
+        A no-op by default. Policies that keep per-vehicle state implement this
+        so the record cannot outlive the reservation it describes.
         """

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 from src.state.tile_time_pair import TileTimePair
 from src.state.reservation_table import ReservationTable
 
@@ -26,6 +26,23 @@ class ConflictDetector:
             if owner is not None:
                 return (pair, owner)
         return None
+
+    def conflicting_owners(
+        self,
+        trajectory: List[TileTimePair],
+        table: ReservationTable,
+    ) -> Set[str]:
+        """
+        Every vehicle currently holding a slot this trajectory wants.
+
+        find_first_conflict answers "may I go?", which is all a first-come
+        policy needs. A pre-empting policy has to know the full set before it
+        can decide whether displacing them is permitted — stopping at the first
+        conflict could displace one vehicle and still be blocked by another.
+        """
+        owners = {table.owner(pair) for pair in trajectory}
+        owners.discard(None)
+        return owners
 
     def has_conflict(
         self,

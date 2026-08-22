@@ -183,6 +183,18 @@ class IntersectionNetwork:
         next_iid = route.current_intersection_id
         return self._managers.get(next_iid) if next_iid else None
 
+    def drain_preemptions(self) -> List[str]:
+        """
+        Vehicles displaced at any intersection since this was last called.
+
+        Aggregated across managers because the caller holds the agents and does
+        not know, or need to know, which junction displaced whom.
+        """
+        displaced: List[str] = []
+        for manager in self._managers.values():
+            displaced.extend(manager.drain_preemptions())
+        return displaced
+
     def reset(self) -> None:
         """
         Clear every manager's state and all vehicle routing, for a new scenario.

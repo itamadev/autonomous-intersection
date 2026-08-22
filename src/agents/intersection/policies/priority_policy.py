@@ -1,26 +1,69 @@
+"""Scheduling policy that lets emergency traffic pre-empt ordinary traffic."""
 from __future__ import annotations
-from typing import Union
+
+from typing import Dict, Union
+
+from src.agents.intersection.conflict_detector import ConflictDetector
 from src.agents.intersection.i_scheduling_policy import ISchedulingPolicy
+from src.protocol.deny_reason import DenyReason
 from src.protocol.reservation_deny import ReservationDeny
 from src.protocol.reservation_grant import ReservationGrant
 from src.protocol.reservation_request import ReservationRequest
+from src.protocol.vehicle_priority import VehiclePriority
 from src.state.reservation_table import ReservationTable
 
-# Vehicle type ids that receive emergency priority
-EMERGENCY_BLUEPRINTS = {"emergency_ambulance", "emergency_firetruck"}
+_DEFAULT_RETRY_BUFFER_SECONDS = 1.0
 
 
 class PriorityPolicy(ISchedulingPolicy):
     """
-    Priority-weighted scheduling — stub for future implementation.
+    First-come, first-served, except that emergency traffic may displace
+    reservations already held by ordinary traffic.
 
-    Intended behaviour:
-      - Emergency vehicles (ambulance, fire truck) pre-empt existing grants
-        by releasing conflicting reservations and granting immediately.
-      - Standard vehicles fall back to FIFO evaluation.
+    Decision table for a request that conflicts with existing reservations:
 
-    TODO: implement pre-emption logic once FIFOPolicy is validated.
+    | Requester | Conflicts held by            | Outcome                      |
+    |-----------|------------------------------|------------------------------|
+    | NORMAL    | anything                     | deny, retry after the buffer |
+    | EMERGENCY | NORMAL only                  | grant, displacing them       |
+    | EMERGENCY | any other EMERGENCY          | deny, retry after the buffer |
+
+    Two decisions are worth stating explicitly.
+
+    **The policy names who is displaced; it does not displace them.** Releasing
+    tiles from inside evaluate() would break the contract that keeps policies
+    interchangeable, and would leave the manager's grant records describing a
+    table that no longer matches. The grant carries preempted_vehicle_ids and
+    the manager performs the release.
+
+    **An emergency vehicle never pre-empts another.** Displacing a peer buys
+    nothing — the displaced ambulance simply re-requests and may displace the
+    first in turn, so two emergency vehicles could trade the same slot
+    indefinitely while neither crosses. Ranking them first-come instead
+    guarantees one of them proceeds.
+
+    Substitutable for FIFOPolicy (Liskov): with no emergency traffic present,
+    every decision this policy makes is the one FIFOPolicy would have made.
     """
+
+    def __init__(
+        self, retry_buffer_seconds: float = _DEFAULT_RETRY_BUFFER_SECONDS
+    ) -> None:
+        """
+        Args:
+            retry_buffer_seconds: How far past a vehicle's requested arrival to
+                                  place its retry window when it is refused.
+        """
+        if retry_buffer_seconds <= 0:
+            raise ValueError(
+                f"retry_buffer_seconds must be positive, got {retry_buffer_seconds}."
+            )
+        self._detector = ConflictDetector()
+        self._retry_buffer_seconds = retry_buffer_seconds
+        # Priority of every vehicle this policy has granted. The reservation
+        # table stores who holds a slot, not how strong their claim was, and
+        # deciding a pre-emption needs both.
+        self._granted_priority: Dict[str, VehiclePriority] = {}
 
     def evaluate(
         self,
@@ -28,7 +71,74 @@ class PriorityPolicy(ISchedulingPolicy):
         table: ReservationTable,
         current_time: float,
     ) -> Union[ReservationGrant, ReservationDeny]:
-        raise NotImplementedError(
-            "PriorityPolicy is a planned extension. "
-            "Use FIFOPolicy for the initial implementation."
+        blockers = self._detector.conflicting_owners(request.trajectory, table)
+        blockers.discard(request.vehicle_id)
+
+        if not blockers:
+            return self._grant(request)
+
+        if not self._may_preempt_all(request.priority, blockers):
+            return self._deny(request)
+
+        return self._grant(request, preempted=sorted(blockers))
+
+    def reset(self) -> None:
+        """Forget every remembered priority before a new scenario."""
+        self._granted_priority.clear()
+
+    def forget(self, vehicle_id: str) -> None:
+        """
+        Drop a vehicle's remembered priority once it no longer holds anything.
+
+        Called by the manager on clearance and on release. Without it the map
+        would grow for the whole run, and a vehicle id reused across scenarios
+        could be judged on a stale claim.
+        """
+        self._granted_priority.pop(vehicle_id, None)
+
+    # ------------------------------------------------------------------
+    # Internal
+    # ------------------------------------------------------------------
+
+    def _may_preempt_all(
+        self, requester: VehiclePriority, blockers: set
+    ) -> bool:
+        """Whether the requester outranks every vehicle standing in its way."""
+        return all(
+            requester.outranks(self._priority_of(blocker)) for blocker in blockers
+        )
+
+    def _priority_of(self, vehicle_id: str) -> VehiclePriority:
+        """
+        Priority a holder was granted at.
+
+        Unknown holders are treated as EMERGENCY rather than NORMAL: a vehicle
+        this policy has no record of must not be displaced on the strength of an
+        assumption. Refusing is recoverable — the requester retries — whereas
+        wrongly displacing a vehicle that is already committed to the junction
+        is not.
+        """
+        return self._granted_priority.get(vehicle_id, VehiclePriority.EMERGENCY)
+
+    def _grant(
+        self, request: ReservationRequest, preempted: list | None = None
+    ) -> ReservationGrant:
+        self._granted_priority[request.vehicle_id] = request.priority
+        for displaced in preempted or ():
+            self._granted_priority.pop(displaced, None)
+        return ReservationGrant(
+            vehicle_id=request.vehicle_id,
+            request_id=request.request_id,
+            confirmed_arrival_time=request.arrival_time,
+            speed_profile=[request.speed] * max(1, len(request.trajectory)),
+            reserved_tiles=request.trajectory,
+            preempted_vehicle_ids=list(preempted or ()),
+        )
+
+    def _deny(self, request: ReservationRequest) -> ReservationDeny:
+        return ReservationDeny(
+            vehicle_id=request.vehicle_id,
+            request_id=request.request_id,
+            reason=DenyReason.CONFLICT,
+            earliest_retry_time=request.arrival_time + self._retry_buffer_seconds,
         )
