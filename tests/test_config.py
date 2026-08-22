@@ -245,18 +245,22 @@ class TestSchedulingPolicy:
     def test_the_shipped_policy_is_supported(self):
         assert SimulationConfig.load(REAL_CONFIG).scheduling_policy == "fifo"
 
-    def test_an_unimplemented_policy_is_rejected(self):
+    def test_the_priority_policy_is_supported(self):
+        assert SimulationConfig(
+            {"scheduling": {"policy": "priority"}}
+        ).scheduling_policy == "priority"
+
+    def test_an_unknown_policy_is_rejected(self):
         """
-        PriorityPolicy and GreedyLookAhead are documented stubs. Naming one has
-        to fail loudly rather than silently fall back to FIFO and report the
-        results as though the named policy had run.
+        Naming a policy that does not exist has to fail loudly rather than
+        silently fall back to FIFO and report the results as that policy's.
         """
         with pytest.raises(ConfigError, match="not implemented"):
-            SimulationConfig({"scheduling": {"policy": "greedy_lookahead"}})
+            SimulationConfig({"scheduling": {"policy": "round_robin"}})
 
     def test_the_error_lists_what_is_supported(self):
-        with pytest.raises(ConfigError, match="Supported: fifo"):
-            SimulationConfig({"scheduling": {"policy": "priority"}})
+        with pytest.raises(ConfigError, match="Supported: fifo, priority"):
+            SimulationConfig({"scheduling": {"policy": "round_robin"}})
 
     def test_case_is_ignored(self):
         assert SimulationConfig({"scheduling": {"policy": "FIFO"}}).scheduling_policy == "fifo"
