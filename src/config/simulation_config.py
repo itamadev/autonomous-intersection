@@ -1,6 +1,8 @@
 """Validated access to simulation_config.yaml."""
 from __future__ import annotations
 
+import copy
+import difflib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -16,6 +18,17 @@ Number = Union[int, float]
 _KNOWN_SECTIONS = {
     "simulation", "sumo", "tile_grid", "scheduling",
     "vehicle", "scenario", "traffic_volume_csv", "network",
+}
+
+# Settings a command-line flag may replace, mapped to where they live in the
+# file. Overrides go through the same validation as file values, so a flag can
+# be rejected for exactly the reasons a file entry can.
+_OVERRIDABLE: Dict[str, tuple] = {
+    "tick_rate": ("simulation", "tick_rate"),
+    "scenario_duration_s": ("scenario", "duration_seconds"),
+    "scheduling_policy": ("scheduling", "policy"),
+    "sumo_gui": ("sumo", "gui"),
+    "sumo_net_file": ("sumo", "net_file"),
 }
 
 _DEFAULTS: Dict[str, Any] = {
@@ -131,7 +144,6 @@ class SimulationConfig:
     @staticmethod
     def _closest_known(key: str) -> Optional[str]:
         """Nearest known section name, for a typo hint. None if nothing is close."""
-        import difflib
         matches = difflib.get_close_matches(key, sorted(_KNOWN_SECTIONS), n=1, cutoff=0.6)
         return matches[0] if matches else None
 
@@ -489,15 +501,26 @@ class SimulationConfig:
         as wrong as a file entry — `--duration 0` has to fail the same way
         `duration_seconds: 0` does.
 
-        Recognised keys: scenario_duration_s, sumo_gui.
-        """
-        import copy
-        data = copy.deepcopy(self._raw)
+        An unrecognised key is an error rather than a no-op. Quietly dropping
+        one produces the failure this class exists to prevent: the run uses the
+        file value while the caller believes their override took effect, and the
+        results are filed under settings that were never applied.
 
-        if "scenario_duration_s" in settings:
-            data.setdefault("scenario", {})["duration_seconds"] = settings["scenario_duration_s"]
-        if "sumo_gui" in settings:
-            data.setdefault("sumo", {})["gui"] = settings["sumo_gui"]
+        Recognised keys are the names of the properties they replace:
+        tick_rate, scenario_duration_s, scheduling_policy, sumo_gui,
+        sumo_net_file.
+        """
+        unknown = sorted(set(settings) - set(_OVERRIDABLE))
+        if unknown:
+            known = ", ".join(sorted(_OVERRIDABLE))
+            raise ConfigError(
+                [f"cannot override '{name}'. Overridable: {known}" for name in unknown]
+            )
+
+        data = copy.deepcopy(self._raw)
+        for name, value in settings.items():
+            section, key = _OVERRIDABLE[name]
+            data.setdefault(section, {})[key] = value
 
         return SimulationConfig(data, path=self._path)
 

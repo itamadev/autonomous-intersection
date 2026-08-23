@@ -84,8 +84,8 @@ class VehicleSpawner:
         spawn_rate: float,
         seed: Optional[int] = None,
         start_time: float = 0.0,
-        emergency_share: float = 0.0,
-        emergency_blueprint_id: str = "emergency_vehicle",
+        emergency_share: Optional[float] = None,
+        emergency_blueprint_id: Optional[str] = None,
     ) -> None:
         """
         Reset for a new scenario run with a different density.
@@ -94,6 +94,10 @@ class VehicleSpawner:
             spawn_rate: New vehicles-per-second rate.
             seed:       Optional new RNG seed. Keeps existing seed if None.
             start_time: Simulation time the new scenario begins at.
+            emergency_share: New emergency fraction. Keeps the current one if
+                        None, so a sweep that never mentions emergency traffic
+                        cannot silently switch it off between scenarios.
+            emergency_blueprint_id: New emergency vehicle type, or None to keep.
 
         start_time is required for correctness, not convenience. check_spawn()
         compares against the absolute simulation clock, which keeps running
@@ -103,9 +107,17 @@ class VehicleSpawner:
         is skipped — the arrival sequence then differs between runs that are
         supposed to be identical.
         """
+        if emergency_share is not None and not 0.0 <= emergency_share <= 1.0:
+            raise ValueError(
+                f"emergency_share must be between 0 and 1, got {emergency_share}."
+            )
         self._rate = spawn_rate
         if seed is not None:
             self._rng = random.Random(seed)
+        if emergency_share is not None:
+            self._emergency_share = emergency_share
+        if emergency_blueprint_id is not None:
+            self._emergency_blueprint_id = emergency_blueprint_id
         self._next_spawn_time = start_time + self._draw_next_interval()
         self._config_index = 0
         self._spawned_count = 0
