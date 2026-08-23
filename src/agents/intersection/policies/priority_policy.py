@@ -1,7 +1,7 @@
 """Scheduling policy that lets emergency traffic pre-empt ordinary traffic."""
 from __future__ import annotations
 
-from typing import Dict, Union
+from typing import Dict, Set, Union
 
 from src.agents.intersection.conflict_detector import ConflictDetector
 from src.agents.intersection.i_scheduling_policy import ISchedulingPolicy
@@ -25,16 +25,19 @@ class PriorityPolicy(ISchedulingPolicy):
     | Requester | Conflicts held by            | Outcome                      |
     |-----------|------------------------------|------------------------------|
     | NORMAL    | anything                     | deny, retry after the buffer |
-    | EMERGENCY | NORMAL only                  | grant, displacing them       |
+    | EMERGENCY | NORMAL, none of them crossing| grant, displacing them       |
     | EMERGENCY | any other EMERGENCY          | deny, retry after the buffer |
+    | EMERGENCY | anyone already in the junction | deny, retry after the buffer |
 
     Two decisions are worth stating explicitly.
 
-    **The policy names who is displaced; it does not displace them.** Releasing
-    tiles from inside evaluate() would break the contract that keeps policies
-    interchangeable, and would leave the manager's grant records describing a
-    table that no longer matches. The grant carries preempted_vehicle_ids and
-    the manager performs the release.
+    **The policy names who is displaced; it does not displace them.** A policy
+    is handed the reservation table to read, not to rewrite: releasing tiles
+    from inside evaluate() would break the contract that keeps policies
+    interchangeable, and would leave the manager counting a grant whose
+    displacement it never saw and so can never tell anyone about. The grant
+    carries preempted_vehicle_ids, and the manager performs the release and
+    notifies the vehicles.
 
     **An emergency vehicle never pre-empts another.** Displacing a peer buys
     nothing — the displaced ambulance simply re-requests and may displace the
@@ -64,6 +67,9 @@ class PriorityPolicy(ISchedulingPolicy):
         # table stores who holds a slot, not how strong their claim was, and
         # deciding a pre-emption needs both.
         self._granted_priority: Dict[str, VehiclePriority] = {}
+        # Vehicles that have entered the junction. They cannot yield, so their
+        # reservations are not available to anyone regardless of priority.
+        self._committed: Set[str] = set()
 
     def evaluate(
         self,
@@ -82,9 +88,14 @@ class PriorityPolicy(ISchedulingPolicy):
 
         return self._grant(request, preempted=sorted(blockers))
 
+    def mark_committed(self, vehicle_id: str) -> None:
+        """Note that a vehicle is crossing and can no longer give way."""
+        self._committed.add(vehicle_id)
+
     def reset(self) -> None:
         """Forget every remembered priority before a new scenario."""
         self._granted_priority.clear()
+        self._committed.clear()
 
     def forget(self, vehicle_id: str) -> None:
         """
@@ -95,6 +106,7 @@ class PriorityPolicy(ISchedulingPolicy):
         could be judged on a stale claim.
         """
         self._granted_priority.pop(vehicle_id, None)
+        self._committed.discard(vehicle_id)
 
     # ------------------------------------------------------------------
     # Internal
@@ -104,6 +116,10 @@ class PriorityPolicy(ISchedulingPolicy):
         self, requester: VehiclePriority, blockers: set
     ) -> bool:
         """Whether the requester outranks every vehicle standing in its way."""
+        if blockers & self._committed:
+            # A vehicle already in the junction cannot stop, so its space is
+            # not available to give away at any priority.
+            return False
         return all(
             requester.outranks(self._priority_of(blocker)) for blocker in blockers
         )

@@ -198,6 +198,10 @@ class VehicleAgent:
         threshold and cannot fire early on a wide junction.
         """
         if state.is_in_junction:
+            if not self._was_in_junction and self._target_manager is not None:
+                # Committed: from here the vehicle cannot yield its space, so
+                # the manager must stop offering it to anyone else.
+                self._target_manager.mark_committed(self.vehicle_id)
             self._was_in_junction = True
             return
 
@@ -269,12 +273,21 @@ class VehicleAgent:
         following a granted speed profile would drive into space now reserved
         for the vehicle that displaced it.
 
-        A vehicle already inside the junction is left alone. It cannot stop
-        there, and the space it occupies is space the emergency vehicle's own
-        trajectory had to be clear of to be granted; braking mid-junction would
-        create the obstruction the hand-over was meant to avoid.
+        A vehicle that has entered the junction is exempt, whether or not it is
+        still inside one right now. Two reasons, and the second is the subtle
+        one:
+
+        - It cannot stop mid-junction, and the space it occupies had to be clear
+          of the emergency vehicle's trajectory for that grant to be issued.
+        - Resetting it to IDLE would strand it. Clearance is detected from the
+          CLEARING state; sending the vehicle to IDLE in the window between
+          leaving the junction and the next tick skips that check for good, so
+          the network is never told it cleared, its route never advances, and it
+          spends the rest of the run pointed at a junction it has already
+          crossed — unable to request, and braking to a permanent halt at the
+          next one.
         """
-        if state.is_in_junction:
+        if self._was_in_junction or state.is_in_junction:
             return
 
         self._current_grant = None

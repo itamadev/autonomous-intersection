@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Dict, List, Union
+from typing import List, Union
 from src.agents.intersection.i_scheduling_policy import ISchedulingPolicy
 from src.protocol.deny_reason import DenyReason
 from src.protocol.reservation_cancel import ReservationCancel
@@ -31,7 +31,6 @@ class IntersectionManager:
         self.intersection_id = intersection_id
         self._policy = policy
         self._table = ReservationTable()
-        self._grants: Dict[str, ReservationGrant] = {}   # request_id → grant
         self._deny_count: int = 0
         self._grant_count: int = 0
         self._preempted: List[str] = []
@@ -64,7 +63,6 @@ class IntersectionManager:
 
                 self._table.reserve(request.vehicle_id, request.trajectory)
                 result.intersection_id = self.intersection_id
-                self._grants[request.request_id] = result
                 self._grant_count += 1
             except RuntimeError:
                 # Race condition: tile taken between evaluate() and reserve()
@@ -84,12 +82,21 @@ class IntersectionManager:
 
     def handle_cancel(self, cancel: ReservationCancel) -> int:
         """Free reserved tiles and return the number of slots released."""
-        self._grants.pop(cancel.request_id, None)
         return self._release_vehicle(cancel.vehicle_id)
 
     def on_vehicle_cleared(self, vehicle_id: str) -> int:
         """Call when a vehicle has fully exited the intersection."""
         return self._release_vehicle(vehicle_id)
+
+    def mark_committed(self, vehicle_id: str) -> None:
+        """
+        Record that a vehicle has entered the junction and can no longer yield.
+
+        A reservation held by a vehicle already crossing must not be handed to
+        anyone else: the holder cannot stop, so releasing its tiles would put
+        two vehicles in the same space.
+        """
+        self._policy.mark_committed(vehicle_id)
 
     def drain_preemptions(self) -> List[str]:
         """
@@ -124,7 +131,6 @@ class IntersectionManager:
         lifetime average instead of the run just finished.
         """
         self._table.clear()
-        self._grants.clear()
         self._preempted.clear()
         self._policy.reset()
         self._grant_count = 0

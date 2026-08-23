@@ -51,6 +51,16 @@ class ISchedulingPolicy(ABC):
         override would be noise.
         """
 
+    def mark_committed(self, vehicle_id: str) -> None:  # noqa: B027 - optional hook
+        """
+        Note that a vehicle has entered the junction and can no longer yield.
+
+        A no-op by default, since a policy that never displaces anyone has no
+        use for it. A pre-empting policy must honour it: a vehicle mid-crossing
+        cannot stop, so taking its reservation would put two vehicles in the
+        same space.
+        """
+
     def forget(self, vehicle_id: str) -> None:   # noqa: B027 - optional hook
         """
         Discard anything remembered about one vehicle, once it holds nothing.
