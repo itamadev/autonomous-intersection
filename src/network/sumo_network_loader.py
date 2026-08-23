@@ -1,6 +1,7 @@
 """Topology loader that reads a SUMO .net.xml road network."""
 from __future__ import annotations
 
+from src.config.required_file import NET_FILE_REMEDY, require_file
 from src.network.intersection_node import IntersectionNode
 from src.network.road_segment import RoadSegment
 from src.network.topology import NetworkTopology
@@ -44,7 +45,9 @@ class SumoNetworkLoader(ITopologyLoader):
                 "Install it with: pip install sumolib"
             ) from exc
 
-        net = sumolib.net.readNet(self._net_file)
+        net = sumolib.net.readNet(
+            require_file(self._net_file, "SUMO network", NET_FILE_REMEDY)
+        )
         topology = NetworkTopology()
 
         junctions = [

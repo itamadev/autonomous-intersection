@@ -7,9 +7,17 @@ key, and reports every problem at once.
 """
 from __future__ import annotations
 
+import os
+import re
+
 import pytest
 
 from src.config.config_error import ConfigError
+from src.config.required_file import (
+    NET_FILE_REMEDY,
+    SUMO_CONFIG_REMEDY,
+    require_file,
+)
 from src.config.simulation_config import SimulationConfig
 
 REAL_CONFIG = "config/simulation_config.yaml"
@@ -294,3 +302,57 @@ class TestDensityLevels:
     def test_densities_must_be_a_mapping(self):
         with pytest.raises(ConfigError, match="must be a mapping"):
             SimulationConfig({"scenario": {"densities": [200, 500]}})
+
+
+class TestMissingFilesAreReportedClearly:
+    """
+    A mistyped or unbuilt path used to surface far from its cause: sumolib hands
+    the path to urllib, which fails with "unknown url type" and twenty frames of
+    traceback naming neither the setting nor the file. On a fresh machine, where
+    the network has simply never been built, that was the first thing a new user
+    would see.
+    """
+
+    def test_a_missing_file_names_the_path(self):
+        with pytest.raises(ConfigError, match="nope.net.xml"):
+            require_file("nope.net.xml", "SUMO network", NET_FILE_REMEDY)
+
+    def test_the_message_says_what_the_file_was(self):
+        with pytest.raises(ConfigError, match="SUMO network not found"):
+            require_file("nope.net.xml", "SUMO network", NET_FILE_REMEDY)
+
+    def test_the_message_says_what_to_do_about_it(self):
+        with pytest.raises(ConfigError, match="build_network.sh"):
+            require_file("nope.net.xml", "SUMO network", NET_FILE_REMEDY)
+
+    def test_the_remedy_survives_a_typo_in_the_extension(self):
+        """
+        Regression: the remedy was once chosen by matching the file extension,
+        so a path mistyped as '.et.xml' fell through to generic advice — the
+        reader who most needed the hint was the one who did not get it.
+        """
+        with pytest.raises(ConfigError, match="build_network.sh"):
+            require_file("sumo/network.et.xml", "SUMO network", NET_FILE_REMEDY)
+
+    def test_the_message_names_the_working_directory(self):
+        """Relative paths are meaningless without it, and this project is run
+        from its root — the likeliest cause of a path that looks correct."""
+        with pytest.raises(ConfigError, match=re.escape(os.getcwd())):
+            require_file("nope.sumocfg", "SUMO configuration", SUMO_CONFIG_REMEDY)
+
+    def test_a_directory_is_not_a_file(self):
+        with pytest.raises(ConfigError, match="is a directory"):
+            require_file("config", "SUMO network", NET_FILE_REMEDY)
+
+    def test_an_existing_file_is_returned_unchanged(self):
+        assert require_file(REAL_CONFIG, "config", "x") == REAL_CONFIG
+
+    def test_the_shipped_paths_all_exist(self):
+        """The config as shipped must point at files that are really there."""
+        config = SimulationConfig.load(REAL_CONFIG)
+        for path, what in (
+            (config.sumo_net_file, "SUMO network"),
+            (config.sumo_config_file, "SUMO configuration"),
+            (config.traffic_volume_csv, "Traffic volume data"),
+        ):
+            assert os.path.isfile(path), f"{what} missing: {path}"

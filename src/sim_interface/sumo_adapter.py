@@ -5,6 +5,11 @@ import shutil
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from src.config.required_file import (
+    NET_FILE_REMEDY,
+    SUMO_CONFIG_REMEDY,
+    require_file,
+)
 from src.sim_interface.i_sim_interface import ISimInterface
 from src.state.vehicle_state import VehicleState
 
@@ -111,8 +116,12 @@ class SumoAdapter(ISimInterface):
         step_length = float(kwargs.get("step_length", 0.05))
         seed = int(kwargs.get("seed", 42))
 
+        require_file(config_path, "SUMO configuration", SUMO_CONFIG_REMEDY)
         binary = self._find_sumo_binary("sumo-gui" if gui else "sumo")
-        self._net = sumolib.net.readNet(self._net_file, withInternal=True)
+        self._net = sumolib.net.readNet(
+            require_file(self._net_file, "SUMO network", NET_FILE_REMEDY),
+            withInternal=True,
+        )
         self._junction_ids = {
             node.getID()
             for node in self._net.getNodes()

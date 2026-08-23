@@ -3,6 +3,7 @@ import csv
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List
+from src.config.required_file import TRAFFIC_CSV_REMEDY, require_file
 from src.state.hourly_volume import HourlyVolume
 
 
@@ -23,9 +24,7 @@ class TrafficVolumeConfig:
 
     @classmethod
     def from_csv(cls, path: str | Path) -> "TrafficVolumeConfig":
-        path = Path(path)
-        if not path.exists():
-            raise FileNotFoundError(f"Traffic volume file not found: {path}")
+        require_file(str(path), "Traffic volume data", TRAFFIC_CSV_REMEDY)
 
         volumes = []
         with open(path, newline="") as f:

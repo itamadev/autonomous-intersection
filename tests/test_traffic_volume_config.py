@@ -4,6 +4,7 @@ Pure Python; no simulator required.
 """
 from __future__ import annotations
 import pytest
+from src.config.config_error import ConfigError
 from src.state.hourly_volume import HourlyVolume
 from src.state.traffic_volume_config import TrafficVolumeConfig
 
@@ -31,7 +32,16 @@ class TestLoading:
         assert (first.hour, first.vehicles_per_hour) == (0, 80)
 
     def test_missing_file_is_reported_clearly(self, tmp_path):
-        with pytest.raises(FileNotFoundError):
+        """
+        A ConfigError rather than a bare FileNotFoundError: every configured
+        path that goes missing now reports the same way, naming the setting to
+        correct and the directory paths are resolved from.
+        """
+        with pytest.raises(ConfigError, match="Traffic volume data not found"):
+            TrafficVolumeConfig.from_csv(tmp_path / "absent.csv")
+
+    def test_the_message_names_the_setting_to_correct(self, tmp_path):
+        with pytest.raises(ConfigError, match="traffic_volume_csv"):
             TrafficVolumeConfig.from_csv(tmp_path / "absent.csv")
 
     def test_accepts_a_string_path(self, csv_file):

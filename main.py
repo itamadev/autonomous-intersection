@@ -203,7 +203,16 @@ def main() -> None:
     else:
         print("[main] Using SimMock — no simulator process required.")
 
-    runner = make_scenario_runner(config, use_sumo=use_sumo)
+    # Building the runner is where configured paths are first opened, so a
+    # mistyped or unbuilt file surfaces here rather than at load time. It is
+    # still a configuration problem and deserves the same one-line report as
+    # one caught by the loader, not a traceback through sumolib.
+    try:
+        runner = make_scenario_runner(config, use_sumo=use_sumo)
+    except ConfigError as exc:
+        print(f"[main] {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+
     print(f"[main] Network: {runner.network}")
     print(f"[main] Tick rate: {runner.tick_rate} ticks/s, "
           f"duration: {runner.scenario_duration_s}s per scenario")
@@ -239,6 +248,12 @@ def main() -> None:
             print("[main] No run mode specified. "
                   "Use --all, --density <level>, --hour <H> or --peak-hour.")
             return
+    except ConfigError as exc:
+        # The calibrated runs open the traffic-volume CSV only once they start,
+        # so a wrong path for it lands here rather than at load time. It is the
+        # same class of mistake and gets the same one-line report.
+        print(f"[main] {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
     finally:
         runner.disconnect()
 

@@ -525,7 +525,7 @@ At the demand this junction actually sees at its busiest: **1.89× the throughpu
 
 ## 10. Verification and Testing
 
-**480 tests, 96% statement coverage.** Only the SUMO integration tests require a
+**489 tests, 96% statement coverage.** Only the SUMO integration tests require a
 simulator; they skip cleanly without one, so the rest of the suite runs anywhere.
 
 | Area | Coverage |
@@ -562,7 +562,7 @@ their reserved slots almost exactly), and the collision control run.
 | AIM wins at light and moderate density | Won at **all four**, by the largest margin at saturation |
 | Saturation is AIM's likely weak point | AIM's **strongest** result (3.31× throughput) |
 | Light: denial < 5%, wait < 4 s | 3.4% and 0.14 s — both met |
-| ≥80% test coverage | 96%, over 480 tests |
+| ≥80% test coverage | 96%, over 489 tests |
 
 ### 11.2 Risks: predicted versus realised
 
@@ -776,7 +776,7 @@ pip install -r requirements.txt          # SUMO binaries ship in the wheel
 ./sumo/build_network.sh                  # only if the network was edited
 python main.py --all --repeats 3 --plots # §9 table and all four figures
 python main.py --peak-hour               # §9.6 calibrated run
-pytest                                   # 480 tests
+pytest                                   # 489 tests
 ```
 
 Both experiment commands are deterministic: the spawner is seeded from a fixed
