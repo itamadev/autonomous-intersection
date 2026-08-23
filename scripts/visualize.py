@@ -245,36 +245,78 @@ class SimVehicle:
 # ---------------------------------------------------------------------------
 # Core simulation state
 # ---------------------------------------------------------------------------
-def load_network_topology(config_path: str = "config/simulation_config.yaml") -> NetworkTopology:
+def _coordinates(topology: NetworkTopology) -> Dict[str, Tuple[float, float]]:
+    """Junction id to position, for comparing two readings of the network."""
+    return {
+        node.intersection_id: (node.world_x, node.world_y)
+        for node in topology.nodes.values()
+    }
+
+
+def report_topology_mismatch(
+    configured: NetworkTopology, from_sumo: NetworkTopology
+) -> bool:
+    """
+    Say so when the config and the SUMO network describe different layouts.
+
+    They are two hand-maintained copies of one thing: the config's network
+    section drives mock runs, sumo/network.net.xml drives live runs and is what
+    sumo-gui draws, and nothing keeps them in step. Silently preferring either
+    one is the wrong answer — it hides that a run and the picture of it disagree.
+
+    Returns True if a mismatch was reported.
+    """
+    config_xy, sumo_xy = _coordinates(configured), _coordinates(from_sumo)
+    if config_xy == sumo_xy:
+        return False
+
+    print("[visualize] The config and the SUMO network disagree about the layout.")
+    for junction in sorted(set(config_xy) | set(sumo_xy)):
+        here, there = config_xy.get(junction), sumo_xy.get(junction)
+        if here != there:
+            print(f"[visualize]   {junction}: config {here}, network.net.xml {there}")
+    print("[visualize] Showing the config, which is what you edited. Live SUMO runs")
+    print("[visualize] read network.net.xml — run ./sumo/build_network.sh to match.")
+    return True
+
+
+def load_network_topology(
+    config_path: str = "config/simulation_config.yaml",
+) -> NetworkTopology:
     """
     Read the network the rest of the project runs on, not a copy of it.
 
-    Preference order is deliberate: the SUMO .net.xml first, because that is
-    the file sumo-gui draws, so the two windows cannot disagree about where the
-    junctions are; then the config's network section, which is what mock runs
-    use; then the built-in ring.
+    The config's network section wins. It is the file a user edits, so an edit
+    that does not show up in the window is a bug however defensible the reason:
+    preferring network.net.xml meant the section could be changed with no
+    visible effect at all.
 
-    Hardcoding the ring here was wrong in a way that only showed up once the
-    network changed: the junctions are not required to sit on a square, and a
-    mini-map drawn from a stale copy would state a layout the simulator had
-    never heard of — confidently, and with no way for a viewer to tell.
+    The SUMO network is still read when it is there, only to check the two
+    agree. They are separate hand-maintained copies of one layout, and a
+    disagreement matters — it means a live run and this picture of it are not
+    the same network — so it is reported rather than quietly resolved.
 
     Failure is never fatal. The visualiser is a demonstration, and refusing to
-    open because a config file is mid-edit would be a worse outcome than
-    drawing the default ring and saying so.
+    open because a config file is mid-edit would be a worse outcome than drawing
+    the default ring and saying so.
     """
     try:
         config = SimulationConfig.load(config_path)
-        loader = make_topology_loader(
-            net_file=(
-                config.sumo_net_file
-                if os.path.isfile(config.sumo_net_file) else None
-            ),
-            network_config=config.network_section,
+        configured = (
+            MockTopologyLoader(config.network_section).load()
+            if config.network_section else None
         )
-        topology = loader.load()
-        if topology.nodes:
-            return topology
+        from_sumo = (
+            make_topology_loader(net_file=config.sumo_net_file).load()
+            if os.path.isfile(config.sumo_net_file) else None
+        )
+
+        if configured is not None and configured.nodes:
+            if from_sumo is not None and from_sumo.nodes:
+                report_topology_mismatch(configured, from_sumo)
+            return configured
+        if from_sumo is not None and from_sumo.nodes:
+            return from_sumo
         print("[visualize] Network has no junctions; using the built-in ring.")
     except (ConfigError, OSError, KeyError, ValueError) as exc:
         print(f"[visualize] Could not read the network ({exc.__class__.__name__}); "

@@ -359,44 +359,90 @@ class TestTheNetworkComesFromTheRealSource:
     The mini-map used to be drawn from a hardcoded ring. That was invisible
     while the shipped network happened to be a square, and wrong the moment it
     was not: the panel would state a layout the simulator had never heard of.
+
+    Then it preferred sumo/network.net.xml, which was wrong the other way — the
+    config's network section could be edited with no visible effect at all. The
+    config wins now, and a disagreement with the SUMO network is reported rather
+    than quietly resolved.
     """
 
-    def test_it_matches_the_sumo_network_the_gui_would_draw(self):
+    @staticmethod
+    def _config_with(intersections, tmp_path, net_file=None):
+        import yaml
+        config = yaml.safe_load(open("config/simulation_config.yaml"))
+        if net_file is not None:
+            config["sumo"]["net_file"] = net_file
+        config["network"]["intersections"] = intersections
+        path = tmp_path / "edited.yaml"
+        path.write_text(yaml.safe_dump(config))
+        return str(path)
+
+    SKEWED = [
+        {"id": "INT_01", "x": 0.0, "y": 0.0},
+        {"id": "INT_02", "x": 160.0, "y": 20.0},
+        {"id": "INT_03", "x": 120.0, "y": 140.0},
+        {"id": "INT_04", "x": 20.0, "y": 90.0},
+    ]
+
+    def test_editing_the_config_changes_what_is_drawn(self, tmp_path, capsys):
         """
-        sumo-gui draws sumo/network.net.xml. If the visualiser drew anything
-        else, the two windows would disagree about where the junctions are.
+        The defect exactly: with network.net.xml present it won, so a change to
+        the config's network section had no visible effect whatsoever.
         """
-        sumolib = pytest.importorskip("sumolib")  # noqa: F841
+        path = self._config_with(self.SKEWED, tmp_path)      # real net file present
+        topology = visualize.load_network_topology(path)
+        capsys.readouterr()
+
+        assert (topology.nodes["INT_02"].world_x,
+                topology.nodes["INT_02"].world_y) == (160.0, 20.0)
+
+    def test_a_non_square_network_is_read_as_given(self, tmp_path, capsys):
+        """The junctions are not required to sit on a square."""
+        path = self._config_with(self.SKEWED, tmp_path)
+        topology = visualize.load_network_topology(path)
+        capsys.readouterr()
+
+        assert {
+            n.intersection_id: (n.world_x, n.world_y) for n in topology.nodes.values()
+        } == {c["id"]: (c["x"], c["y"]) for c in self.SKEWED}
+
+    def test_a_disagreement_with_the_sumo_network_is_reported(self, tmp_path, capsys):
+        """
+        The two are hand-maintained copies of one layout. A silent choice hides
+        that a live run and this picture of it are different networks.
+        """
+        path = self._config_with(self.SKEWED, tmp_path)
+        visualize.load_network_topology(path)
+
+        out = capsys.readouterr().out
+        assert "disagree" in out
+        assert "INT_02" in out and "160.0" in out
+        assert "build_network.sh" in out
+
+    def test_nothing_is_reported_when_they_agree(self, capsys):
+        """The shipped project is in sync, so a clean run must stay quiet."""
+        visualize.load_network_topology()
+        assert capsys.readouterr().out == ""
+
+    def test_the_shipped_config_and_sumo_network_agree(self):
+        """
+        Guards the project itself, not the visualiser: the config's network
+        section and network.net.xml describe the same junctions, so mock and
+        live runs are the same layout.
+        """
+        pytest.importorskip("sumolib")
         if not os.path.isfile("sumo/network.net.xml"):
             pytest.skip("SUMO network not built")
 
+        from src.config.simulation_config import SimulationConfig
+        from src.network.mock_topology_loader import MockTopologyLoader
         from src.network.sumo_network_loader import SumoNetworkLoader
-        expected = SumoNetworkLoader("sumo/network.net.xml").load()
-        actual = visualize.load_network_topology()
 
-        assert {
-            n.intersection_id: (n.world_x, n.world_y) for n in actual.nodes.values()
-        } == {
-            n.intersection_id: (n.world_x, n.world_y) for n in expected.nodes.values()
-        }
+        config = SimulationConfig.load("config/simulation_config.yaml")
+        configured = MockTopologyLoader(config.network_section).load()
+        from_sumo = SumoNetworkLoader(config.sumo_net_file).load()
 
-    def test_a_non_square_network_is_read_as_given(self, tmp_path):
-        """The junctions are not required to sit on a square."""
-        import yaml
-        config = yaml.safe_load(open("config/simulation_config.yaml"))
-        config["sumo"]["net_file"] = "sumo/absent.net.xml"   # force the config path
-        config["network"]["intersections"] = [
-            {"id": "INT_01", "x": 0.0, "y": 0.0},
-            {"id": "INT_02", "x": 160.0, "y": 20.0},
-            {"id": "INT_03", "x": 120.0, "y": 140.0},
-            {"id": "INT_04", "x": 20.0, "y": 90.0},
-        ]
-        path = tmp_path / "skew.yaml"
-        path.write_text(yaml.safe_dump(config))
-
-        topology = visualize.load_network_topology(str(path))
-        assert (topology.nodes["INT_02"].world_x,
-                topology.nodes["INT_02"].world_y) == (160.0, 20.0)
+        assert not visualize.report_topology_mismatch(configured, from_sumo)
 
     def test_an_unreadable_config_still_opens_the_window(self, tmp_path, capsys):
         """
