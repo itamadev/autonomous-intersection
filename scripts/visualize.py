@@ -76,11 +76,21 @@ SPARKLINE_WINDOW     = 100          # ticks per throughput bar
 SPARKLINE_BARS       = 22           # bars kept in rolling window
 
 # Spawn rates (vehicles per tick)
+# The visualiser is an explainer, not a measurement. At the real sweep rates a
+# viewer waits tens of seconds between arrivals and never sees a conflict, which
+# is the one thing the protocol is here to show. Demand is scaled up so the
+# junction is busy on the timescale someone actually watches it.
+#
+# Nothing measured is read from here: the reported results come from
+# ScenarioRunner, which uses the rates in simulation_config.yaml unscaled.
+DEMO_DEMAND_MULTIPLIER = 10
+
+# Arrivals per tick, from vehicles per hour.
 DENSITY_RATES: Dict[str, float] = {
-    "light":     200  / 3600 * TICK_DURATION * 10,
-    "moderate":  500  / 3600 * TICK_DURATION * 10,
-    "heavy":     900  / 3600 * TICK_DURATION * 10,
-    "saturated": 1400 / 3600 * TICK_DURATION * 10,
+    name: veh_per_hour / 3600 * TICK_DURATION * DEMO_DEMAND_MULTIPLIER
+    for name, veh_per_hour in (
+        ("light", 200), ("moderate", 500), ("heavy", 900), ("saturated", 1400),
+    )
 }
 
 # ---------------------------------------------------------------------------
@@ -99,9 +109,12 @@ C_LANE_MARK       = (44,  46,  56)   # same-direction lane dividers
 C_STOP_LINE       = (200, 185,  60)  # stop-line yellow
 C_PANEL           = (24,  26,  32)
 
+# Amber "something is waiting". Not a vehicle state: the manager answers every
+# request within the tick it is made, so no vehicle is ever observably pending.
+C_WAITING = (240, 190, 40)
+
 STATE_COLORS = {
     "IDLE":       (140, 144, 158),
-    "REQUESTING": (240, 190,  40),
     "GRANTED":    ( 50, 195, 110),
     "DENIED":     (220,  60,  60),
     "CLEARING":   ( 60, 150, 230),
@@ -328,13 +341,6 @@ class IntersectionSim:
             if v.dist_to_centre < APPROACH_M * 0.6 and not v.request_id:
                 self._send_request(v)
 
-        elif v.state == "REQUESTING":
-            # Slow approach; hold at boundary while waiting for a grant
-            if v.dist_to_centre > half + 2.0:
-                sf = self._follow_factor(v)
-                v.x += v.dx * VEHICLE_SPEED_MS * 0.4 * sf * TICK_DURATION
-                v.y += v.dy * VEHICLE_SPEED_MS * 0.4 * sf * TICK_DURATION
-
         elif v.state == "DENIED":
             # Decelerate and hold short of the junction until the retry window
             # opens, then re-request. Deleting the vehicle instead would make
@@ -477,9 +483,16 @@ class IntersectionSim:
 
     @property
     def direction_queued(self) -> Dict[str, int]:
+        """
+        Vehicles per approach that are waiting on the junction.
+
+        Waiting means DENIED: the manager answers within the tick the request is
+        made, so a vehicle is never observably mid-request. Counting a pending
+        state instead left every approach reading zero.
+        """
         counts = {"N": 0, "S": 0, "E": 0, "W": 0}
         for v in self.vehicles:
-            if v.state == "REQUESTING":
+            if v.state == "DENIED":
                 counts[v.direction] += 1
         return counts
 
@@ -599,7 +612,7 @@ class Renderer:
 
             # Direction arrow — length reflects current speed state
             arrow_len = {"IDLE": 14, "GRANTED": 14, "CLEARING": 14,
-                         "REQUESTING": 7, "DENIED": 0}.get(v.state, 12)
+                         "DENIED": 0}.get(v.state, 12)
             ax = sx + math.cos(math.radians(angle)) * arrow_len
             ay = sy - math.sin(math.radians(angle)) * arrow_len
             pygame.draw.line(s, state_color, (sx, sy), (int(ax), int(ay)), 2)
@@ -633,7 +646,7 @@ class Renderer:
         for dirn, (bx, by) in anchors.items():
             t  = total[dirn]
             q  = queued[dirn]
-            fg = STATE_COLORS["REQUESTING"] if q > 0 else C_TEXT_MUTED
+            fg = C_WAITING if q > 0 else C_TEXT_MUTED
             label = f"{dirn}:{t}" if q == 0 else f"{dirn}:{t} ({q}q)"
             surf = self.font_sm.render(label, True, fg)
             if dirn == "W":
@@ -687,7 +700,11 @@ class Renderer:
         bg_rect  = pygame.Rect(sx + 8, y, STATS_W - 16, 6)
         pygame.draw.rect(s, C_TILE_FREE, bg_rect, border_radius=3)
         if bar_w > 0:
-            col = STATE_COLORS["GRANTED"] if pct < 20 else STATE_COLORS["REQUESTING"] if pct < 40 else STATE_COLORS["DENIED"]
+            col = (
+                STATE_COLORS["GRANTED"] if pct < 20
+                else C_WAITING if pct < 40
+                else STATE_COLORS["DENIED"]
+            )
             pygame.draw.rect(s, col, bar_rect, border_radius=3)
         y += 14
         line(f"Denial rate {pct}%", C_TEXT_MUTED, indent=8)
@@ -820,6 +837,7 @@ def main() -> None:
     renderer = Renderer(screen, font_sm, font_md, font_lg)
     speed    = args.speed
     paused   = False
+    step_budget = 0.0
     fps      = 60
 
     while True:
@@ -839,8 +857,12 @@ def main() -> None:
                     speed = max(speed - 0.5, 0.5)
 
         if not paused:
-            steps = max(1, int(speed))
-            for _ in range(steps):
+            # Carried across frames so speeds below 1x actually slow the sim
+            # down. Truncating per frame made every speed under 1.0 behave
+            # exactly like 1.0, and the slow-motion control did nothing.
+            step_budget += speed
+            while step_budget >= 1.0:
+                step_budget -= 1.0
                 sim.step()
 
         renderer.draw(sim, speed, paused)
