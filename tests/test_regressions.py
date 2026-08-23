@@ -11,20 +11,33 @@ import pytest
 
 from src.agents.intersection.intersection_manager import IntersectionManager
 from src.agents.intersection.policies.fifo_policy import FIFOPolicy
+from src.agents.intersection.policies.priority_policy import PriorityPolicy
+from src.agents.vehicle.speed_controller import SpeedController
+from src.agents.vehicle.trajectory_planner import TrajectoryPlanner
+from src.agents.vehicle.vehicle_agent import VehicleAgent
 from src.analytics.baseline import WebsterBaseline
-from src.analytics.scenario_runner import ScenarioRunner
+from src.analytics.mock_driver import MockDriver
+from src.analytics.scenario_runner import ScenarioRunner, make_scenario_runner
 from src.analytics.traffic_density import TrafficDensity
 from src.analytics.vehicle_spawner import VehicleSpawner
+from src.config.config_error import ConfigError
+from src.config.simulation_config import SimulationConfig
 from src.network.factory import IntersectionNetworkFactory
 from src.network.router import IntersectionRouter
 from src.network.topology import NetworkTopology
+from src.protocol.reservation_deny import ReservationDeny
+from src.protocol.reservation_grant import ReservationGrant
 from src.protocol.reservation_request import ReservationRequest
+from src.protocol.vehicle_priority import VehiclePriority
 from src.sim_interface.sim_mock import SimMock
 from src.sim_interface.world_state_provider import WorldStateProvider
 from src.state.hourly_volume import HourlyVolume
+from src.state.reservation_status import ReservationStatus
 from src.state.reservation_table import ReservationTable
+from src.state.tile_grid import TileGrid
 from src.state.tile_time_pair import TileTimePair
 from src.state.traffic_volume_config import TrafficVolumeConfig
+from src.state.vehicle_state import VehicleState
 
 
 def make_runner(duration: int = 3) -> ScenarioRunner:
@@ -192,10 +205,6 @@ class TestTargetManagerIsSetBeforeTheResponse:
         arrival could therefore never cancel, so a delayed vehicle held tiles it
         could not use until they expired.
         """
-        from src.agents.vehicle.speed_controller import SpeedController
-        from src.agents.vehicle.trajectory_planner import TrajectoryPlanner
-        from src.agents.vehicle.vehicle_agent import VehicleAgent
-        from src.state.tile_grid import TileGrid
 
         sim = SimMock()
         sim.connect()
@@ -266,8 +275,6 @@ class TestConfigurableSettingsActuallyApply:
 
     @staticmethod
     def runner_from(settings):
-        from src.analytics.scenario_runner import make_scenario_runner
-        from src.config.simulation_config import SimulationConfig
         return make_scenario_runner(SimulationConfig(settings))
 
     def test_approach_distance_reaches_the_runner(self):
@@ -295,9 +302,6 @@ class TestConfigurableSettingsActuallyApply:
         assert r._planner._arrival_tolerance_s == 0.9
 
     def test_a_longer_retry_buffer_pushes_the_retry_further_out(self):
-        from src.agents.intersection.policies.fifo_policy import FIFOPolicy
-        from src.state.reservation_table import ReservationTable
-
         table = ReservationTable()
         table.reserve("blocker", [TileTimePair(1, 10)])
         request = ReservationRequest(
@@ -309,7 +313,6 @@ class TestConfigurableSettingsActuallyApply:
         assert long_.earliest_retry_time > short.earliest_retry_time
 
     def test_non_positive_retry_buffer_is_rejected(self):
-        from src.agents.intersection.policies.fifo_policy import FIFOPolicy
         with pytest.raises(ValueError, match="must be positive"):
             FIFOPolicy(retry_buffer_seconds=0)
 
@@ -332,3 +335,203 @@ class TestCleanupNeverMasksTheRealFailure:
         sim.connect()
         sim.disconnect()
         sim.disconnect()
+
+
+class TestPreemptionNeverStrandsACrossingVehicle:
+    """
+    Pre-emption used to reset any vehicle not physically inside the junction,
+    including one that had just driven out of it. Clearance is only detected
+    from the CLEARING state, so such a vehicle never reported clearing: its
+    tiles stayed reserved, its route stayed pointed at the junction it had
+    already crossed, and it braked to a permanent stop at the next one — a
+    stalled car blocking a lane for the rest of the run.
+    """
+
+    @staticmethod
+    def _agent_mid_crossing():
+        sim = SimMock()
+        sim.connect()
+        network = IntersectionNetworkFactory.build(policy_factory=PriorityPolicy)
+        network.register_vehicle_route("car", -50.0, 0.0, 150.0, 0.0)
+        agent = VehicleAgent(
+            "car", sim,
+            TrajectoryPlanner(TileGrid(10, 10), 0.05),
+            SpeedController(sim),
+            network=network,
+        )
+        agent.set_target_manager(network.get_manager("INT_01"))
+        state = VehicleState(
+            "car", 0.0, 0.0, 0.0,
+            speed=10.0, heading=90.0,
+            reservation_status=ReservationStatus.CLEARING,
+            road_id=":INT_01_13_0",           # inside the junction
+        )
+        agent.tick(state, 10.0)
+        return agent, state, network
+
+    def test_a_vehicle_inside_the_junction_is_left_alone(self):
+        agent, state, _ = self._agent_mid_crossing()
+        agent.on_preempted(state)
+        assert state.reservation_status is ReservationStatus.CLEARING
+
+    def test_a_vehicle_that_just_left_the_junction_still_clears(self):
+        agent, state, network = self._agent_mid_crossing()
+        state.road_id = "INT_01_INT_02"       # out of the junction, still CLEARING
+        agent.on_preempted(state)
+
+        assert state.reservation_status is ReservationStatus.CLEARING
+        agent.tick(state, 10.5)
+        assert network.get_route("car").current_index == 1, (
+            "the route must advance past the junction the vehicle crossed"
+        )
+
+    def test_a_committed_vehicle_keeps_its_reservation(self):
+        """
+        A vehicle that has entered the junction cannot stop, so its tiles must
+        not be handed to anyone — an emergency vehicle included. Granting over
+        them would put two vehicles in the same space.
+        """
+        policy, table = PriorityPolicy(), ReservationTable()
+        tiles = [TileTimePair(1, 100)]
+
+        def request(vehicle_id, priority=VehiclePriority.NORMAL):
+            return ReservationRequest(
+                vehicle_id, 4.5, 2.0, 10.0, 8.0, tiles, priority=priority
+            )
+
+        policy.evaluate(request("car"), table, 0.0)
+        table.reserve("car", tiles)
+        policy.mark_committed("car")
+
+        result = policy.evaluate(
+            request("ambulance", VehiclePriority.EMERGENCY), table, 0.0
+        )
+        assert isinstance(result, ReservationDeny)
+
+    def test_an_uncommitted_vehicle_is_still_displaceable(self):
+        """The guard must not disable pre-emption altogether."""
+        policy, table = PriorityPolicy(), ReservationTable()
+        tiles = [TileTimePair(1, 100)]
+
+        def request(vehicle_id, priority=VehiclePriority.NORMAL):
+            return ReservationRequest(
+                vehicle_id, 4.5, 2.0, 10.0, 8.0, tiles, priority=priority
+            )
+
+        policy.evaluate(request("car"), table, 0.0)
+        table.reserve("car", tiles)
+
+        result = policy.evaluate(
+            request("ambulance", VehiclePriority.EMERGENCY), table, 0.0
+        )
+        assert isinstance(result, ReservationGrant)
+        assert result.preempted_vehicle_ids == ["car"]
+
+
+class TestOverridesCannotBeSilentlyDiscarded:
+    """
+    override() used to ignore any key it did not hard-code. That is the failure
+    the loader's unknown-section check exists to prevent: the run uses the file
+    value while the caller believes their flag took effect, and the results are
+    filed under settings that were never applied.
+    """
+
+    def test_an_unrecognised_key_is_rejected(self):
+        with pytest.raises(ConfigError, match="cannot override 'duration_seconds'"):
+            SimulationConfig.defaults().override(duration_seconds=60)
+
+    def test_the_error_lists_what_can_be_overridden(self):
+        with pytest.raises(ConfigError, match="scenario_duration_s"):
+            SimulationConfig.defaults().override(nonsense=1)
+
+    def test_every_overridable_key_reaches_its_property(self):
+        config = SimulationConfig.defaults().override(
+            tick_rate=25,
+            scenario_duration_s=60,
+            scheduling_policy="priority",
+            sumo_gui=True,
+            sumo_net_file="other.net.xml",
+        )
+        assert config.tick_rate == 25
+        assert config.scenario_duration_s == 60
+        assert config.scheduling_policy == "priority"
+        assert config.sumo_gui is True
+        assert config.sumo_net_file == "other.net.xml"
+
+    def test_an_override_is_validated_like_a_file_value(self):
+        with pytest.raises(ConfigError, match="greater than 0"):
+            SimulationConfig.defaults().override(tick_rate=0)
+
+
+class TestSpawnerResetAppliesEveryArgument:
+    """
+    reset() declared emergency_share and emergency_blueprint_id and assigned
+    neither, so a caller's values were silently discarded and every scenario
+    after the first ran with whatever the constructor was given.
+    """
+
+    def test_the_emergency_share_is_applied(self):
+        spawner = VehicleSpawner(spawn_rate=0.5, sim=SimMock(), seed=1)
+        spawner.reset(0.5, seed=1, emergency_share=1.0)
+        assert spawner._emergency_share == 1.0
+
+    def test_the_blueprint_is_applied(self):
+        spawner = VehicleSpawner(spawn_rate=0.5, sim=SimMock(), seed=1)
+        spawner.reset(0.5, seed=1, emergency_blueprint_id="fire_engine")
+        assert spawner._emergency_blueprint_id == "fire_engine"
+
+    def test_omitting_them_keeps_the_current_values(self):
+        """
+        A sweep that never mentions emergency traffic must not switch it off
+        between scenarios.
+        """
+        spawner = VehicleSpawner(
+            spawn_rate=0.5, sim=SimMock(), seed=1, emergency_share=0.25
+        )
+        spawner.reset(0.5, seed=1)
+        assert spawner._emergency_share == 0.25
+
+    def test_an_impossible_share_is_rejected(self):
+        spawner = VehicleSpawner(spawn_rate=0.5, sim=SimMock(), seed=1)
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            spawner.reset(0.5, emergency_share=1.5)
+
+
+class TestTheRunnerAndDriverShareOnePlanner:
+    """
+    The runner used to build its own TrajectoryPlanner alongside the driver's.
+    The planner fixes the tick duration trajectory timesteps are expressed in,
+    and the runner derives the timestep it expires reservations at from the same
+    figure — so two planners on different time bases would free reservations
+    early or late with nothing in the output to show why.
+    """
+
+    def test_the_runner_adopts_the_driver_planner(self):
+        sim = SimMock()
+        sim.connect()
+        network = IntersectionNetworkFactory.build(policy_factory=FIFOPolicy)
+        grid = TileGrid(10, 10)
+        planner = TrajectoryPlanner(grid, 0.1)
+        driver = MockDriver(network=network, tile_grid=grid, planner=planner)
+
+        runner = ScenarioRunner(
+            sim=sim,
+            network=network,
+            world_state_provider=WorldStateProvider(sim),
+            tile_grid=grid,
+            tick_rate=20,               # would have implied 0.05, not 0.1
+            driver=driver,
+        )
+        assert runner._planner is planner
+        assert runner._planner.tick_duration == 0.1
+
+    def test_the_default_driver_still_supplies_one(self):
+        runner = make_runner()
+        assert runner._planner is runner._driver.planner
+        assert runner._planner.tick_duration == pytest.approx(0.05)
+
+    def test_the_shipped_wiring_agrees_with_the_config(self):
+        config = SimulationConfig.load("config/simulation_config.yaml")
+        runner = make_scenario_runner(config, use_sumo=False)
+        assert runner._planner is runner._driver.planner
+        assert runner._planner.tick_duration == pytest.approx(config.tick_duration)
