@@ -40,7 +40,7 @@ All figures are mean ± 1 SD over 3 runs.
 | Heavy (900/hr) | AIM | **0.38 ± 0.00** | **4.40 ± 0.52** | **8.0 ± 0.4** | 8.8% ± 0.9% | 0 |
 | | Baseline | 5.55 ± 0.11 | 14.15 ± 0.00 | 4.4 ± 1.1 | 35.2% ± 0.6% | 0 |
 | Saturated (1200/hr) | AIM | **0.59 ± 0.08** | **4.27 ± 0.40** | **9.8 ± 1.0** | 13.5% ± 1.6% | 0 |
-| | Baseline | 5.54 ± 0.40 | 15.17 ± 0.12 | 3.0 ± 1.0 | 32.8% ± 1.3% | 0 |
+| | Baseline | 5.55 ± 0.39 | 15.17 ± 0.12 | 3.0 ± 1.0 | 32.8% ± 1.3% | 0 |
 
 Figures: `wait_time_comparison.png`, `throughput_comparison.png`,
 `p95_wait_comparison.png`, `denial_rate_by_density.png`.
@@ -60,7 +60,7 @@ The mechanism is structural rather than a matter of tuning. A fixed signal holds
 an approach on red whether or not anything conflicting is present, so much of a
 vehicle's expected wait is set by the cycle rather than by the traffic. The
 baseline column bears this out: a **sixfold** increase in demand raises its mean
-wait by only about half, from 4.06 s to 5.54 s (peaking at 6.16 s at moderate
+wait by only about half, from 4.06 s to 5.55 s (peaking at 6.16 s at moderate
 demand). The signal is already most of the way to its full cost when the junction
 is nearly empty. AIM only ever delays a vehicle when a genuine conflict exists, so
 at low demand it delays almost nobody.
@@ -145,7 +145,7 @@ worst-case wait is shorter than the baseline's *average* one:
 | Light | 1.57 s | 4.06 s |
 | Moderate | 2.40 s | 6.16 s |
 | Heavy | 4.40 s | 5.55 s |
-| Saturated | 4.27 s | 5.54 s |
+| Saturated | 4.27 s | 5.55 s |
 
 A driver's experience of an intersection is dominated by its bad days, and AIM's
 bad day is better than the signal's typical one.

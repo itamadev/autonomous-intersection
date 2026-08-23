@@ -68,7 +68,7 @@ collisions.
 
 The most interesting finding was not the size of the improvement but its shape.
 A **sixfold** increase in demand raises the baseline's mean wait by only about
-half (4.06 s → 5.54 s): the signal is already most of the way to its full cost
+half (4.06 s → 5.55 s): the signal is already most of the way to its full cost
 when the junction is nearly empty. **Most of the delay a traffic signal imposes is
 not caused by traffic** — it is the cost of cycling through phases regardless of
 who is waiting. That is the structural inefficiency AIM removes.
@@ -257,7 +257,7 @@ approach), `ReservationGrant` (confirmed arrival, speed profile, reserved tiles)
 | `IntersectionManager` | Accepts requests, delegates to the policy, atomically reserves tiles |
 | `ConflictDetector` | Stateless: given a trajectory and a table, finds the first conflict |
 | `FIFOPolicy` | First-come-first-served scheduling — the policy under evaluation |
-| `PriorityPolicy` | As FIFO, but emergency traffic pre-empts ordinary reservations |
+| `PriorityPolicy` | As FIFO, but emergency traffic pre-empts ordinary reservations — except from a vehicle already crossing, which cannot stop and so cannot yield its tiles |
 
 ### World-model layer
 
@@ -441,7 +441,7 @@ All values are mean ± 1 SD over 3 runs of 300 simulated seconds.
 | Heavy (900/hr) | **AIM** | **0.38 ± 0.00** | **4.40 ± 0.52** | **8.0 ± 0.4** | 8.8% ± 0.9% | 0 |
 | | Baseline | 5.55 ± 0.11 | 14.15 ± 0.00 | 4.4 ± 1.1 | 35.2% ± 0.6% | 0 |
 | Saturated (1200/hr) | **AIM** | **0.59 ± 0.08** | **4.27 ± 0.40** | **9.8 ± 1.0** | 13.5% ± 1.6% | 0 |
-| | Baseline | 5.54 ± 0.40 | 15.17 ± 0.12 | 3.0 ± 1.0 | 32.8% ± 1.3% | 0 |
+| | Baseline | 5.55 ± 0.39 | 15.17 ± 0.12 | 3.0 ± 1.0 | 32.8% ± 1.3% | 0 |
 
 Figures: `results/wait_time_comparison.png`, `throughput_comparison.png`,
 `p95_wait_comparison.png`, `denial_rate_by_density.png`.
@@ -452,7 +452,7 @@ A 10–28× reduction (89–96%), far exceeding the run-to-run spread at every l
 The mechanism is structural: a fixed signal holds an approach on red whether or not
 anything conflicting is present, so much of the expected wait is set by the cycle
 rather than by the traffic. A sixfold increase in demand raises the baseline's mean
-wait by only about half — 4.06 s at 200 veh/hr, 5.54 s at 1200. AIM delays a
+wait by only about half — 4.06 s at 200 veh/hr, 5.55 s at 1200. AIM delays a
 vehicle only when a real conflict exists.
 
 ### 9.2 The gap is widest at saturation
@@ -525,7 +525,7 @@ At the demand this junction actually sees at its busiest: **1.89× the throughpu
 
 ## 10. Verification and Testing
 
-**386 tests, 95% statement coverage.** Only the SUMO integration tests require a
+**480 tests, 96% statement coverage.** Only the SUMO integration tests require a
 simulator; they skip cleanly without one, so the rest of the suite runs anywhere.
 
 | Area | Coverage |
@@ -562,7 +562,7 @@ their reserved slots almost exactly), and the collision control run.
 | AIM wins at light and moderate density | Won at **all four**, by the largest margin at saturation |
 | Saturation is AIM's likely weak point | AIM's **strongest** result (3.31× throughput) |
 | Light: denial < 5%, wait < 4 s | 3.4% and 0.14 s — both met |
-| ≥80% test coverage | 95%, over 386 tests |
+| ≥80% test coverage | 96%, over 480 tests |
 
 ### 11.2 Risks: predicted versus realised
 
@@ -776,7 +776,7 @@ pip install -r requirements.txt          # SUMO binaries ship in the wheel
 ./sumo/build_network.sh                  # only if the network was edited
 python main.py --all --repeats 3 --plots # §9 table and all four figures
 python main.py --peak-hour               # §9.6 calibrated run
-pytest                                   # 386 tests
+pytest                                   # 480 tests
 ```
 
 Both experiment commands are deterministic: the spawner is seeded from a fixed

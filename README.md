@@ -21,7 +21,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 python main.py --all --repeats 3 --plots   # the full study (~3 min)
-pytest                                     # 386 tests
+pytest                                     # 480 tests
 ```
 
 Other ways to run it:
@@ -56,7 +56,7 @@ minutes each, 3 repetitions per point. Mean ± 1 SD; full analysis in
 | Light (200/hr) | 0.14 ± 0.25s | 4.06 ± 0.13s | 2.1 ± 0.2 | 1.1 ± 0.2 | 3.4% |
 | Moderate (500/hr) | 0.23 ± 0.07s | 6.16 ± 1.20s | 4.5 ± 0.3 | 2.7 ± 1.1 | 5.3% |
 | Heavy (900/hr) | 0.38 ± 0.00s | 5.55 ± 0.11s | 8.0 ± 0.4 | 4.4 ± 1.1 | 8.8% |
-| Saturated (1200/hr) | 0.59 ± 0.08s | 5.54 ± 0.40s | 9.8 ± 1.0 | 3.0 ± 1.0 | 13.5% |
+| Saturated (1200/hr) | 0.59 ± 0.08s | 5.55 ± 0.39s | 9.8 ± 1.0 | 3.0 ± 1.0 | 13.5% |
 
 At the junction's real observed peak (17:00, 1050 veh/hr) AIM moved **1.89× the
 vehicles at 9.9× less delay**.
@@ -102,7 +102,7 @@ autonomous-intersection-manager/
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
 ├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
-├── tests/                       # 386 tests, 95% coverage
+├── tests/                       # 480 tests, 96% coverage
 ├── main.py
 └── requirements.txt
 ```
@@ -130,7 +130,7 @@ needs SUMO, and it skips cleanly without it.
 | Policy | Status | Description |
 |---|---|---|
 | `FIFOPolicy` | ✅ Implemented | First-come, first-served — the policy the study measures |
-| `PriorityPolicy` | ✅ Implemented | Emergency traffic pre-empts reservations held by ordinary vehicles |
+| `PriorityPolicy` | ✅ Implemented | Emergency traffic pre-empts reservations held by ordinary vehicles that have not yet entered the junction |
 | `WebsterBaseline` | ✅ Implemented | Fixed-signal comparison baseline |
 
 Select one with `scheduling.policy` in `config/simulation_config.yaml`. Emergency
