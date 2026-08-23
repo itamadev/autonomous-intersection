@@ -243,3 +243,85 @@ class TestRightOfWayOwnership:
         adapter.set_simulator_right_of_way(True)
         adapter.set_simulator_right_of_way(False)
         assert adapter._speed_mode == 23
+
+
+class TestDestroyLeavesNothingBehindInSumo:
+    """
+    destroy_vehicle() used to decide membership from the last subscription
+    snapshot. Two states fall outside it — a vehicle still awaiting insertion,
+    and one enrolled on this very step — so those were dropped from the
+    adapter's caches and left running inside SUMO. Between scenarios that means
+    agent-less traffic from the previous run driving through the next one, on
+    the previous run's speed mode, corrupting results nobody would think to
+    doubt.
+    """
+
+    def test_a_vehicle_destroyed_before_insertion_never_appears(self, adapter):
+        vehicle_id = adapter.spawn_vehicle("aim_vehicle", 0)
+        adapter.destroy_vehicle(vehicle_id)          # same tick, never inserted
+        advance(adapter, 20)
+        assert vehicle_id not in traci.vehicle.getIDList()
+
+    def test_a_vehicle_destroyed_on_its_departure_step_never_appears(self, adapter):
+        """
+        The gap the subscription snapshot could not see: enrolled this step, so
+        already out of _pending_insertion but not yet in _subscriptions.
+        """
+        vehicle_id = adapter.spawn_vehicle("aim_vehicle", 0)
+        for _ in range(30):
+            adapter.tick()
+            adapter.get_all_vehicle_states()
+            if vehicle_id in traci.simulation.getDepartedIDList():
+                break
+        adapter.destroy_vehicle(vehicle_id)
+        advance(adapter, 5)
+        assert vehicle_id not in traci.vehicle.getIDList()
+
+    def test_destroying_every_spawn_empties_the_network(self, adapter):
+        """What a scenario teardown does, at the point insertions are pending."""
+        ids = [adapter.spawn_vehicle("aim_vehicle", i) for i in range(8)]
+        advance(adapter, 2)
+        for vehicle_id in ids:
+            adapter.destroy_vehicle(vehicle_id)
+        advance(adapter, 30)
+        assert traci.vehicle.getIDList() == ()
+
+    def test_a_vehicle_that_arrived_is_not_removed_again(self, adapter):
+        """SUMO removes arrived vehicles itself; asking again is an error."""
+        vehicle_id = adapter.spawn_vehicle("aim_vehicle", 0)
+        for _ in range(800):
+            advance(adapter, 1)
+            if vehicle_id in adapter.arrived_vehicle_ids():
+                break
+        else:
+            pytest.fail("vehicle never reached its destination")
+        adapter.destroy_vehicle(vehicle_id)          # must not raise
+
+
+class TestRightOfWayAppliesToTrafficAlreadyDriving:
+    """
+    set_simulator_right_of_way() used to store the mode and nothing else, and
+    setSpeedMode was applied once at enrolment. Vehicles already on the network
+    kept the old mode for the rest of their lives, so handing right-of-way back
+    to SUMO for a baseline run left the AIM-era traffic ignoring it.
+    """
+
+    def test_vehicles_on_the_network_change_mode(self, adapter):
+        vehicle_id = adapter.spawn_vehicle("aim_vehicle", 0)
+        advance(adapter, 5)
+        assert vehicle_id in adapter._subscriptions
+
+        adapter.set_simulator_right_of_way(True)
+        assert traci.vehicle.getSpeedMode(vehicle_id) == 31
+
+        adapter.set_simulator_right_of_way(False)
+        assert traci.vehicle.getSpeedMode(vehicle_id) == 23
+
+    def test_vehicles_enrolled_later_get_the_current_mode(self, adapter):
+        adapter.set_simulator_right_of_way(True)
+        vehicle_id = adapter.spawn_vehicle("aim_vehicle", 0)
+        advance(adapter, 5)
+        assert traci.vehicle.getSpeedMode(vehicle_id) == 31
+
+    def test_setting_the_mode_before_connecting_is_harmless(self):
+        SumoAdapter(net_file=NET_FILE).set_simulator_right_of_way(True)

@@ -84,6 +84,11 @@ class SumoAdapter(ISimInterface):
         self._routes: Dict[str, Tuple[str, ...]] = {}
         self._subscriptions: Dict[str, Dict[int, Any]] = {}
         self._pending_insertion: set[str] = set()
+        # Every vehicle this adapter has added and not yet removed. Neither of
+        # the two sets above answers "does SUMO still know about this vehicle":
+        # a vehicle enrolled on this step has already left _pending_insertion
+        # and does not reach _subscriptions until the next refresh.
+        self._known: set[str] = set()
         self._speed_mode: int = _SPEED_MODE_NO_RIGHT_OF_WAY
         self._junction_ids: set[str] = set()
 
@@ -140,6 +145,7 @@ class SumoAdapter(ISimInterface):
         self._routes.clear()
         self._subscriptions.clear()
         self._pending_insertion.clear()
+        self._known.clear()
 
     @staticmethod
     def _find_sumo_binary(name: str) -> str:
@@ -203,6 +209,7 @@ class SumoAdapter(ISimInterface):
         # then it cannot be subscribed to or commanded, so both are deferred to
         # the step SUMO reports it as departed.
         self._pending_insertion.add(vehicle_id)
+        self._known.add(vehicle_id)
         return vehicle_id
 
     def destroy_vehicle(self, vehicle_id: str) -> None:
@@ -212,20 +219,39 @@ class SumoAdapter(ISimInterface):
         The subscription must be cancelled explicitly. It outlives the vehicle
         otherwise, and SUMO then reports one error per subscribed variable on
         every remaining step of the run.
+
+        Membership is decided by _known rather than by the subscription
+        snapshot. A vehicle exists inside SUMO from the moment it is added, and
+        two states fall outside that snapshot: one still awaiting insertion, and
+        one enrolled on this very step, whose data does not arrive until the
+        next refresh. Skipping either leaves it running in SUMO with no agent
+        and the previous run's speed mode, driving through the scenario that
+        follows as traffic nobody asked for.
         """
-        was_present = vehicle_id in self._subscriptions
+        known = vehicle_id in self._known
+        was_subscribed = vehicle_id not in self._pending_insertion
         self._routes.pop(vehicle_id, None)
         self._subscriptions.pop(vehicle_id, None)
         self._pending_insertion.discard(vehicle_id)
-        if not was_present:
-            # Never inserted, or SUMO already removed it on arrival. Asking
-            # TraCI to act on it again is an error, not a no-op.
+        self._known.discard(vehicle_id)
+        if not known:
+            # Never added, or SUMO already removed it on arrival. Asking TraCI
+            # to act on it again is an error, not a no-op.
             return
+
+        # Unsubscribing and removing are attempted independently. A vehicle
+        # awaiting insertion has no subscription yet, and TraCI raises rather
+        # than ignoring the cancellation - sharing one try block let that error
+        # skip the removal, which is the leak this method exists to prevent.
+        if was_subscribed:
+            try:
+                traci.vehicle.unsubscribe(vehicle_id)
+            except traci.TraCIException:
+                pass
         try:
-            traci.vehicle.unsubscribe(vehicle_id)
             traci.vehicle.remove(vehicle_id)
         except traci.TraCIException:
-            # Arrived during this step — SUMO has already cleaned it up.
+            # Arrived during this step - SUMO has already cleaned it up.
             pass
 
     def set_speed(self, vehicle_id: str, speed: float) -> None:
@@ -235,9 +261,26 @@ class SumoAdapter(ISimInterface):
             pass
 
     def set_simulator_right_of_way(self, enabled: bool) -> None:
+        """
+        Choose whether SUMO enforces its own right-of-way rules.
+
+        Applied to vehicles already on the network as well as to those enrolled
+        later. Storing the mode alone would make the call silently ineffective
+        for everyone currently driving, so a mid-run switch - the baseline
+        handing control back to SUMO's signals, say - would take effect only for
+        traffic spawned afterwards.
+        """
         self._speed_mode = (
             _SPEED_MODE_ALL_CHECKS if enabled else _SPEED_MODE_NO_RIGHT_OF_WAY
         )
+        if not self._connected:
+            return
+        for vehicle_id in self._subscriptions:
+            try:
+                traci.vehicle.setSpeedMode(vehicle_id, self._speed_mode)
+            except traci.TraCIException:
+                # Left the network between the last refresh and now.
+                pass
 
     def release_speed_control(self, vehicle_id: str) -> None:
         """Speed of -1 hands the vehicle back to SUMO's car-following model."""
@@ -275,6 +318,7 @@ class SumoAdapter(ISimInterface):
         enrolling any vehicle SUMO inserted on this step.
         """
         self._enrol_departed_vehicles()
+        self._known.difference_update(traci.simulation.getArrivedIDList())
         self._subscriptions = traci.vehicle.getAllSubscriptionResults()
 
     def _enrol_departed_vehicles(self) -> None:
