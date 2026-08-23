@@ -1,3 +1,9 @@
+# Every dependency this project has. Verified by building a fresh virtualenv
+# from this file alone and running the full suite and the full study against it.
+#
+# Requires Python 3.11 or newer — the floor matplotlib sets. Tested on 3.12 and
+# 3.14. Everything else here accepts 3.8 or older.
+
 # Simulator — SUMO + TraCI
 # eclipse-sumo ships the sumo/netconvert/sumo-gui binaries as a wheel, so no
 # system-level install is needed. traci is the control API, sumolib reads the
@@ -18,3 +24,10 @@ matplotlib==3.11.1
 
 # Config
 PyYAML==6.0.1
+
+# The live visualiser (scripts/visualize.py) and its tests. Nothing the study
+# measures depends on it: main.py never imports pygame, and tests/test_visualizer.py
+# skips cleanly without it, so an install that omits this line still reproduces
+# every published result. pygame-ce rather than pygame — it is the maintained
+# fork, and the two provide the same `pygame` module, so installing both breaks.
+pygame-ce==2.5.7

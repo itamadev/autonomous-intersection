@@ -13,16 +13,22 @@ replacing conventional traffic signals entirely.
 
 ## Quick Start
 
-SUMO installs through pip — the `eclipse-sumo` wheel ships the `sumo`, `sumo-gui` and
-`netconvert` binaries, so nothing is installed system-wide.
+**Requires Python 3.11 or newer** (the floor matplotlib sets; tested on 3.12 and 3.14).
+`requirements.txt` is the complete dependency list — SUMO included. The `eclipse-sumo`
+wheel ships the `sumo`, `sumo-gui` and `netconvert` binaries, so nothing is installed
+system-wide and no `SUMO_HOME` is needed.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 python main.py --all --repeats 3 --plots   # the full study (~3 min)
-pytest                                     # 480 tests
+pytest                                     # 489 tests
 ```
+
+Run commands from the repository root: paths in `config/simulation_config.yaml` are
+relative to it. A path that is wrong or a network that was never built is reported by
+name, with the fix, before anything starts.
 
 Other ways to run it:
 
@@ -102,7 +108,7 @@ autonomous-intersection-manager/
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
 ├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
-├── tests/                       # 480 tests, 96% coverage
+├── tests/                       # 489 tests, 96% coverage
 ├── main.py
 └── requirements.txt
 ```
