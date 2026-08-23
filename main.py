@@ -175,6 +175,39 @@ def validate_arguments(args) -> None:
         raise ConfigError(problems)
 
 
+def print_gui_welcome(config: SimulationConfig) -> None:
+    """
+    Explain the SUMO window before it opens and takes the focus.
+
+    What SUMO shows is not self-explanatory here: right-of-way is switched off,
+    so a viewer who knows SUMO sees vehicles crossing a junction with no signals
+    and no priority rules and reasonably concludes it is broken. This is the
+    moment to say that the reservation protocol is what is holding them apart.
+    """
+    lines = [
+        "SUMO GUI is opening.",
+        "",
+        f"Network    {config.sumo_net_file}",
+        f"Policy     {config.scheduling_policy}, "
+        f"{config.tile_rows}x{config.tile_cols} tiles of {config.tile_size_m} m",
+        "",
+        "Press Play in the toolbar to start stepping, and raise the delay",
+        "slider if vehicles move too fast to follow.",
+        "",
+        "The junctions have no signals and SUMO's own right-of-way checks are",
+        "switched off: every vehicle you see crossing has been granted the tiles",
+        "it occupies by an IntersectionManager. Nothing else is keeping them",
+        "apart, which is why a collision here would be a real result.",
+    ]
+    inner = max(len(text) for text in lines) + 4
+    print()
+    print("+" + "-" * inner + "+")
+    for text in lines:
+        print("|  " + text.ljust(inner - 2) + "|")
+    print("+" + "-" * inner + "+")
+    print()
+
+
 def load_configuration(args) -> SimulationConfig:
     """Load the file, then apply command-line overrides through validation."""
     config = SimulationConfig.load(args.config)
@@ -200,6 +233,8 @@ def main() -> None:
     use_sumo = not args.mock
     if use_sumo:
         print(f"[main] Starting SUMO — {config.sumo_config_file}")
+        if config.sumo_gui:
+            print_gui_welcome(config)
     else:
         print("[main] Using SimMock — no simulator process required.")
 

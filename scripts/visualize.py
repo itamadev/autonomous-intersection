@@ -6,10 +6,11 @@ Runs a self-contained 2D physics simulation using the project's real
 IntersectionManager + FIFOPolicy. No simulator process required.
 
 Usage:
-    pip install pygame
+    pip install -r requirements.txt
     python scripts/visualize.py
     python scripts/visualize.py --density light|moderate|heavy|saturated
-    python scripts/visualize.py --speed 3   # 3× simulation speed
+    python scripts/visualize.py --speed 3          # 3x simulation speed
+    python scripts/visualize.py --intersection INT_03
 
 Controls:
     SPACE       pause / resume
@@ -38,6 +39,7 @@ from src.protocol import ReservationRequest, ReservationGrant, ReservationCancel
 from src.state.tile_grid import TileGrid
 from src.state.tile_time_pair import TileTimePair
 from src.analytics.data_collector import DataCollector
+from src.network.mock_topology_loader import MockTopologyLoader
 
 # ---------------------------------------------------------------------------
 # Layout & rendering constants
@@ -85,6 +87,9 @@ SPARKLINE_BARS       = 22           # bars kept in rolling window
 # ScenarioRunner, which uses the rates in simulation_config.yaml unscaled.
 DEMO_DEMAND_MULTIPLIER = 10
 
+# Which of the network's intersections the window shows by default.
+DEFAULT_INTERSECTION = "INT_01"
+
 # Arrivals per tick, from vehicles per hour.
 DENSITY_RATES: Dict[str, float] = {
     name: veh_per_hour / 3600 * TICK_DURATION * DEMO_DEMAND_MULTIPLIER
@@ -108,6 +113,9 @@ C_DIVIDER         = (50,  52,  60)
 C_LANE_MARK       = (44,  46,  56)   # same-direction lane dividers
 C_STOP_LINE       = (200, 185,  60)  # stop-line yellow
 C_PANEL           = (24,  26,  32)
+C_MAP_ROAD        = (52,  55,  64)   # network mini-map links
+C_MAP_NODE        = (96, 100, 112)   # an intersection that is not on screen
+C_MAP_ACTIVE      = (80, 190, 255)   # the one that is
 
 # Amber "something is waiting". Not a vehicle state: the manager answers every
 # request within the tick it is made, so no vehicle is ever observably pending.
@@ -226,9 +234,24 @@ class SimVehicle:
 # Core simulation state
 # ---------------------------------------------------------------------------
 class IntersectionSim:
-    def __init__(self, density: str = "moderate") -> None:
+    def __init__(
+        self, density: str = "moderate", intersection_id: str = DEFAULT_INTERSECTION
+    ) -> None:
+        # The junction on screen is one of the network's real intersections, not
+        # an invented one. Taking its id and coordinates from the same topology
+        # the study runs on is what lets the panel say where this junction sits
+        # rather than just that it exists.
+        self.topology = MockTopologyLoader().load()
+        if intersection_id not in self.topology.nodes:
+            known = ", ".join(sorted(self.topology.nodes))
+            raise SystemExit(
+                f"Unknown intersection '{intersection_id}'. Choose one of: {known}"
+            )
+        self.intersection_id = intersection_id
+        self.node = self.topology.nodes[intersection_id]
+
         self.grid     = TileGrid(GRID_ROWS, GRID_COLS)
-        self.manager  = IntersectionManager("VIS_INT", FIFOPolicy())
+        self.manager  = IntersectionManager(intersection_id, FIFOPolicy())
         self.collector = DataCollector()
         self.density  = density
         self.tick     = 0
@@ -247,7 +270,7 @@ class IntersectionSim:
 
     # ------------------------------------------------------------------
     def reset(self) -> None:
-        self.__init__(self.density)
+        self.__init__(self.density, self.intersection_id)
 
     # ------------------------------------------------------------------
     def step(self) -> None:
@@ -513,10 +536,42 @@ class Renderer:
         self._draw_roads()
         self._draw_tiles(sim)
         self._draw_direction_badges(sim)
+        self._draw_junction_label(sim)
         self._draw_vehicles(sim)
         self._draw_stats(sim, speed, paused)
         self._draw_divider()
         pygame.display.flip()
+
+    # ------------------------------------------------------------------
+    def _draw_junction_label(self, sim: IntersectionSim) -> None:
+        """
+        Name the junction and give its position, as a card over the view.
+
+        Without it the view is anonymous: four identical arms that could be any
+        intersection in the network. The id ties what is on screen to the
+        manager in the panel and to the ids in the results, and the coordinates
+        say which corner of the ring this is.
+
+        Drawn in the top-left quadrant, which the roads never cross. Centred on
+        the junction it collided with the traffic it was labelling — vehicles
+        draw last, so they simply covered it.
+        """
+        s = self.screen
+        title = self.font_md.render(sim.intersection_id, True, C_MAP_ACTIVE)
+        coords = self.font_sm.render(
+            f"({sim.node.world_x:.0f}, {sim.node.world_y:.0f}) m",
+            True, C_TEXT_MUTED,
+        )
+
+        pad = 8
+        card = pygame.Rect(
+            12, 12,
+            max(title.get_width(), coords.get_width()) + pad * 2,
+            title.get_height() + coords.get_height() + pad * 2 + 2,
+        )
+        pygame.draw.rect(s, C_PANEL, card, border_radius=4)
+        s.blit(title, (card.left + pad, card.top + pad))
+        s.blit(coords, (card.left + pad, card.top + pad + title.get_height() + 2))
 
     # ------------------------------------------------------------------
     def _draw_roads(self) -> None:
@@ -689,6 +744,19 @@ class Renderer:
         line(f"Density {sim.density.upper()}", C_TEXT_MUTED)
         hrule()
 
+        # Network position
+        line("Network position", font=self.font_md)
+        gap(4)
+        line(
+            f"{sim.intersection_id} at "
+            f"({sim.node.world_x:.0f}, {sim.node.world_y:.0f}) m",
+            C_MAP_ACTIVE, indent=8,
+        )
+        y = self._draw_minimap(sim, sx, y)
+        neighbours = ", ".join(sorted(sim.topology.neighbours(sim.intersection_id)))
+        line(f"Adjacent: {neighbours}", C_TEXT_MUTED, font=self.font_sm, indent=8)
+        hrule()
+
         # Protocol counters
         line("Protocol", font=self.font_md)
         gap(4)
@@ -811,6 +879,68 @@ class Renderer:
             y += self.font_sm.get_height() + 3
 
     # ------------------------------------------------------------------
+    def _draw_minimap(self, sim: IntersectionSim, sx: int, y: int) -> int:
+        """
+        Draw the whole network with the junction on screen picked out.
+
+        The main view is one junction filling the window, which says nothing
+        about where it sits. This is the answer to "where am I": every
+        intersection at its real coordinates, the links between them, and the
+        active one highlighted and labelled. Returns the y to carry on drawing
+        from.
+
+        Coordinates are scaled to fit whatever the topology happens to be, so a
+        network that is not the shipped ring still draws correctly.
+        """
+        nodes = list(sim.topology.nodes.values())
+        if not nodes:
+            return y
+
+        box = pygame.Rect(sx + 8, y + 2, STATS_W - 16, 96)
+        pygame.draw.rect(self.screen, C_PANEL, box, border_radius=4)
+
+        xs = [n.world_x for n in nodes]
+        ys = [n.world_y for n in nodes]
+        span_x = max(xs) - min(xs) or 1.0
+        span_y = max(ys) - min(ys) or 1.0
+        pad = 16
+
+        def to_screen(node) -> Tuple[int, int]:
+            # World y grows north; screen y grows down, so it is flipped.
+            fx = (node.world_x - min(xs)) / span_x
+            fy = (node.world_y - min(ys)) / span_y
+            return (
+                int(box.left + pad + fx * (box.width - 2 * pad)),
+                int(box.bottom - pad - fy * (box.height - 2 * pad)),
+            )
+
+        for node in nodes:
+            for neighbour_id in sim.topology.neighbours(node.intersection_id):
+                neighbour = sim.topology.nodes.get(neighbour_id)
+                if neighbour is not None:
+                    pygame.draw.line(
+                        self.screen, C_MAP_ROAD,
+                        to_screen(node), to_screen(neighbour), 2,
+                    )
+
+        for node in nodes:
+            active = node.intersection_id == sim.intersection_id
+            px, py = to_screen(node)
+            if active:
+                # A ring around the active node, so it reads at a glance.
+                pygame.draw.circle(self.screen, C_MAP_ACTIVE, (px, py), 9, 2)
+            pygame.draw.circle(
+                self.screen, C_MAP_ACTIVE if active else C_MAP_NODE, (px, py), 5
+            )
+            tag = self.font_sm.render(
+                node.intersection_id.replace("INT_", ""), True,
+                C_TEXT if active else C_TEXT_MUTED,
+            )
+            self.screen.blit(tag, (px + 11, py - tag.get_height() // 2))
+
+        return box.bottom + 6
+
+    # ------------------------------------------------------------------
     def _draw_divider(self) -> None:
         pygame.draw.line(self.screen, C_DIVIDER, (SIM_W, 0), (SIM_W, WIN_H), 1)
 
@@ -818,11 +948,56 @@ class Renderer:
 # ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
+def print_welcome(sim: IntersectionSim, speed: float) -> None:
+    """
+    Say what is about to open, before the window steals the focus.
+
+    A window appearing with no explanation leaves the viewer to infer what they
+    are looking at and which keys do anything. This is the one moment they are
+    still looking at the terminal, so it is where the orientation belongs.
+    """
+    real_rate = DENSITY_RATES[sim.density] / TICK_DURATION * 3600 / DEMO_DEMAND_MULTIPLIER
+    neighbours = ", ".join(sorted(sim.topology.neighbours(sim.intersection_id)))
+
+    lines = [
+        "Autonomous Intersection Manager - live visualiser",
+        "",
+        f"Junction   {sim.intersection_id} at "
+        f"({sim.node.world_x:.0f}, {sim.node.world_y:.0f}) m",
+        f"           adjacent to {neighbours}",
+        f"Policy     FIFO over a {GRID_ROWS}x{GRID_COLS} grid of "
+        f"{TILE_M:.1f} m tiles",
+        f"Demand     {sim.density}, {real_rate:.0f} veh/hr "
+        f"(shown at {DEMO_DEMAND_MULTIPLIER}x)",
+        f"Speed      x{speed:g}",
+        "",
+        "Every grant on screen is the project's real IntersectionManager",
+        "answering a real reservation request. Demand is scaled up so the",
+        "junction stays busy to watch - measured results come from main.py.",
+        "",
+        "SPACE pause   UP/DOWN speed   R reset   Q quit",
+    ]
+
+    inner = max(len(text) for text in lines) + 4
+    print()
+    print("+" + "-" * inner + "+")
+    for text in lines:
+        print("|  " + text.ljust(inner - 2) + "|")
+    print("+" + "-" * inner + "+")
+    print()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="AIM Intersection Visualizer")
     parser.add_argument("--density", choices=list(DENSITY_RATES.keys()), default="moderate")
     parser.add_argument("--speed", type=float, default=1.0, help="Simulation speed multiplier")
+    parser.add_argument("--intersection", default=DEFAULT_INTERSECTION,
+                        help=f"Which junction of the network to watch "
+                             f"(default: {DEFAULT_INTERSECTION})")
     args = parser.parse_args()
+
+    sim      = IntersectionSim(density=args.density, intersection_id=args.intersection)
+    print_welcome(sim, args.speed)
 
     pygame.init()
     screen = pygame.display.set_mode((WIN_W, WIN_H))
@@ -833,7 +1008,6 @@ def main() -> None:
     font_md = pygame.font.SysFont("monospace", 13, bold=True)
     font_lg = pygame.font.SysFont("monospace", 16, bold=True)
 
-    sim      = IntersectionSim(density=args.density)
     renderer = Renderer(screen, font_sm, font_md, font_lg)
     speed    = args.speed
     paused   = False
@@ -850,7 +1024,9 @@ def main() -> None:
                 elif event.key == pygame.K_SPACE:
                     paused = not paused
                 elif event.key == pygame.K_r:
-                    sim = IntersectionSim(density=args.density)
+                    sim = IntersectionSim(
+                        density=args.density, intersection_id=args.intersection
+                    )
                 elif event.key == pygame.K_UP:
                     speed = min(speed + 0.5, 8.0)
                 elif event.key == pygame.K_DOWN:

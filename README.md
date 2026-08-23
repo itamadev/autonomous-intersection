@@ -23,7 +23,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 python main.py --all --repeats 3 --plots   # the full study (~3 min)
-pytest                                     # 489 tests
+pytest                                     # 506 tests
 ```
 
 Run commands from the repository root: paths in `config/simulation_config.yaml` are
@@ -42,6 +42,19 @@ python main.py --all --duration 60      # shorter scenarios
 ```
 
 Results are written to `results/` as CSV, plus PNG figures with `--plots`.
+
+To watch the protocol work, at one junction, with no simulator process:
+
+```bash
+python scripts/visualize.py                        # INT_01, moderate demand
+python scripts/visualize.py --intersection INT_03  # any junction in the ring
+python scripts/visualize.py --density heavy --speed 0.5
+```
+
+The window shows the junction being managed and, in the panel, where it sits in
+the network. Every grant on screen comes from the same `IntersectionManager` the
+study uses; demand is scaled up so the junction stays busy to watch, so nothing
+measured comes from here.
 
 To rebuild the road network after editing the node or edge definitions:
 
@@ -108,7 +121,7 @@ autonomous-intersection-manager/
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
 ├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
-├── tests/                       # 489 tests, 96% coverage
+├── tests/                       # 506 tests, 96% coverage
 ├── main.py
 └── requirements.txt
 ```
