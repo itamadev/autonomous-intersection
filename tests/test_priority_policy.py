@@ -49,12 +49,20 @@ def table():
 
 
 def grant_through(policy, table, req):
-    """Evaluate and apply, as IntersectionManager would."""
+    """
+    Evaluate and apply, as IntersectionManager.handle_request does.
+
+    It mirrors that method rather than calling it, because these tests assert
+    against a table they own. TestItMatchesTheManager below pins the mirror to
+    the original, so the two cannot quietly drift apart.
+    """
     result = policy.evaluate(req, table, current_time=0.0)
     if isinstance(result, ReservationGrant):
+        table.reserve_displacing(
+            req.vehicle_id, req.trajectory, result.preempted_vehicle_ids
+        )
         for displaced in result.preempted_vehicle_ids:
-            table.release(displaced)
-        table.reserve(req.vehicle_id, req.trajectory)
+            policy.forget(displaced)
     return result
 
 
@@ -347,3 +355,135 @@ class TestSubstitutableInAFullRun:
         granted profile would drive into the space just handed away.
         """
         assert self.run_with("priority", emergency_share=0.5).total_collisions == 0
+
+
+class TestItMatchesTheManager:
+    """
+    grant_through() above mirrors IntersectionManager.handle_request. A mirror
+    that drifts is worse than none: the tests would keep passing while
+    describing behaviour the real manager no longer has. These run the same
+    exchanges through the manager itself and check the outcomes agree.
+    """
+
+    @staticmethod
+    def _through_manager(requests):
+        manager = IntersectionManager("INT_TEST", PriorityPolicy())
+        results = [manager.handle_request(req, 0.0) for req in requests]
+        return manager, results
+
+    def test_displacement_agrees(self):
+        exchange = [request("car"), request("amb", VehiclePriority.EMERGENCY)]
+
+        policy, table = PriorityPolicy(), ReservationTable()
+        mirrored = [grant_through(policy, table, req) for req in exchange]
+        manager, direct = self._through_manager(exchange)
+
+        assert [type(r) for r in mirrored] == [type(r) for r in direct]
+        assert direct[1].preempted_vehicle_ids == mirrored[1].preempted_vehicle_ids
+        assert table.vehicles() == manager.active_reservations() == ["amb"]
+
+    def test_the_displaced_vehicle_is_forgotten_by_both(self):
+        exchange = [request("car"), request("amb", VehiclePriority.EMERGENCY)]
+
+        policy, table = PriorityPolicy(), ReservationTable()
+        for req in exchange:
+            grant_through(policy, table, req)
+        manager, _ = self._through_manager(exchange)
+
+        assert "car" not in policy._granted_priority
+        assert "car" not in manager._policy._granted_priority
+
+    def test_a_committed_vehicle_is_refused_by_both(self):
+        policy, table = PriorityPolicy(), ReservationTable()
+        grant_through(policy, table, request("car"))
+        policy.mark_committed("car")
+        mirrored = grant_through(
+            policy, table, request("amb", VehiclePriority.EMERGENCY)
+        )
+
+        manager = IntersectionManager("INT_TEST", PriorityPolicy())
+        manager.handle_request(request("car"), 0.0)
+        manager.mark_committed("car")
+        direct = manager.handle_request(
+            request("amb", VehiclePriority.EMERGENCY), 0.0
+        )
+
+        assert isinstance(mirrored, ReservationDeny)
+        assert isinstance(direct, ReservationDeny)
+
+
+class TestAFailedReservationChangesNothing:
+    """
+    Displacement and reservation must succeed or fail together. Freeing the
+    displaced vehicles' tiles has to come first — they are the tiles being taken
+    over — so a failure in between used to leave them stripped of reservations
+    in favour of a grant that was never issued: they would drive on holding
+    nothing while the requester was denied.
+    """
+
+    @staticmethod
+    def _reserve_that_fails(table, holder, tiles):
+        """Wedge a slot in so reserve() raises after the release has happened."""
+        original = table.reserve
+
+        def failing(vehicle_id, trajectory):
+            if vehicle_id == holder:
+                raise RuntimeError("slot taken between evaluate and reserve")
+            return original(vehicle_id, trajectory)
+
+        table.reserve = failing
+
+    def test_the_displaced_vehicle_keeps_its_tiles(self):
+        policy, table = PriorityPolicy(), ReservationTable()
+        grant_through(policy, table, request("car"))
+        held_before = set(table.vehicles())
+
+        self._reserve_that_fails(table, "amb", SHARED_SLOT)
+        with pytest.raises(RuntimeError):
+            table.reserve_displacing("amb", SHARED_SLOT, ["car"])
+
+        assert set(table.vehicles()) == held_before == {"car"}
+        assert table.owner(SHARED_SLOT[0]) == "car"
+
+    def test_the_manager_denies_and_leaves_the_holder_alone(self):
+        manager = IntersectionManager("INT_TEST", PriorityPolicy())
+        manager.handle_request(request("car"), 0.0)
+
+        self._reserve_that_fails(manager._table, "amb", SHARED_SLOT)
+        result = manager.handle_request(
+            request("amb", VehiclePriority.EMERGENCY), 0.0
+        )
+
+        assert isinstance(result, ReservationDeny)
+        assert manager.active_reservations() == ["car"]
+        assert manager.drain_preemptions() == [], (
+            "nobody was displaced, so nobody should be told they were"
+        )
+
+    def test_the_denied_requester_is_not_remembered_as_a_holder(self):
+        """
+        The policy records a grant while proposing it. If the reservation then
+        fails, that record has to go, or the requester is judged on a claim it
+        never had.
+        """
+        manager = IntersectionManager("INT_TEST", PriorityPolicy())
+        manager.handle_request(request("car"), 0.0)
+
+        self._reserve_that_fails(manager._table, "amb", SHARED_SLOT)
+        manager.handle_request(request("amb", VehiclePriority.EMERGENCY), 0.0)
+
+        assert "amb" not in manager._policy._granted_priority
+
+    def test_the_displaced_vehicle_keeps_its_recorded_priority(self):
+        """
+        Its claim must survive too. Forgotten, the next request would judge it
+        by the unknown-holder rule rather than by what it was granted.
+        """
+        policy, table = PriorityPolicy(), ReservationTable()
+        grant_through(policy, table, request("car"))
+
+        self._reserve_that_fails(table, "amb", SHARED_SLOT)
+        with pytest.raises(RuntimeError):
+            table.reserve_displacing("amb", SHARED_SLOT, ["car"])
+
+        assert policy._granted_priority["car"] is VehiclePriority.NORMAL

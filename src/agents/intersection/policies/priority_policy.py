@@ -140,8 +140,13 @@ class PriorityPolicy(ISchedulingPolicy):
         self, request: ReservationRequest, preempted: list | None = None
     ) -> ReservationGrant:
         self._granted_priority[request.vehicle_id] = request.priority
-        for displaced in preempted or ():
-            self._granted_priority.pop(displaced, None)
+        # The displaced vehicles' priorities stay recorded here. Evaluating is
+        # a proposal, not a fact: the manager may still fail to reserve, and it
+        # calls forget() on each displaced vehicle once the displacement is
+        # real. Dropping them here as well meant a failed reservation left them
+        # holding their tiles with their claim forgotten, so the next request
+        # judged them by _priority_of's unknown-holder rule instead of what they
+        # were actually granted.
         return ReservationGrant(
             vehicle_id=request.vehicle_id,
             request_id=request.request_id,

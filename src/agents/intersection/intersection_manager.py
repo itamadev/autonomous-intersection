@@ -52,20 +52,33 @@ class IntersectionManager:
 
         if isinstance(result, ReservationGrant):
             try:
-                # Displace anyone the policy named before reserving over their
-                # slots. Recorded so the caller can tell them: a vehicle whose
-                # reservation vanished without notice would keep driving on a
-                # grant it no longer holds, straight into the space just given
-                # away.
+                # Displacement and reservation succeed or fail together. Freeing
+                # the displaced vehicles' tiles first is unavoidable — they are
+                # the tiles being taken over — but if the reservation then fails,
+                # they must get them back: otherwise the requester is denied
+                # while the vehicles it displaced drive on holding nothing.
+                self._table.reserve_displacing(
+                    request.vehicle_id,
+                    request.trajectory,
+                    result.preempted_vehicle_ids,
+                )
+
+                # Only now is the displacement real, so only now is it recorded.
+                # Told to the caller because a vehicle whose reservation vanished
+                # without notice would keep driving on a grant it no longer
+                # holds, straight into the space just given away.
                 for displaced in result.preempted_vehicle_ids:
-                    self._release_vehicle(displaced)
+                    self._policy.forget(displaced)
                     self._preempted.append(displaced)
 
-                self._table.reserve(request.vehicle_id, request.trajectory)
                 result.intersection_id = self.intersection_id
                 self._grant_count += 1
             except RuntimeError:
-                # Race condition: tile taken between evaluate() and reserve()
+                # Race condition: tile taken between evaluate() and reserve().
+                # The policy recorded this grant while proposing it, so that
+                # record has to go too — otherwise a request that was denied
+                # leaves the requester remembered as a reservation holder.
+                self._policy.forget(request.vehicle_id)
                 self._deny_count += 1
                 return ReservationDeny(
                     vehicle_id=request.vehicle_id,

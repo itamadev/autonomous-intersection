@@ -60,6 +60,45 @@ class ReservationTable:
                 self._table[pair] = vehicle_id
             self._vehicle_slots.setdefault(vehicle_id, set()).update(trajectory)
 
+    def reserve_displacing(
+        self, vehicle_id: str, trajectory: List[TileTimePair],
+        displaced_ids: List[str],
+    ) -> None:
+        """
+        Reserve for vehicle_id, freeing the displaced vehicles' slots first.
+
+        All or nothing: if the reservation cannot be made, every displaced
+        vehicle keeps what it held and RuntimeError is raised, exactly as
+        reserve() would.
+
+        Releasing and reserving as two calls could not offer that. The
+        reservation has to come second — the tiles being taken over are the
+        displaced vehicles' own, so reserving first would always conflict — and
+        a failure in between left the displaced vehicles stripped of their
+        reservations in favour of a grant that was never issued. They would
+        drive on holding nothing while the requester was denied.
+        """
+        with self._lock:
+            surrendered = {
+                displaced: self._vehicle_slots.get(displaced, set()).copy()
+                for displaced in displaced_ids
+            }
+            for slots in surrendered.values():
+                for pair in slots:
+                    self._table.pop(pair, None)
+            for displaced in surrendered:
+                self._vehicle_slots.pop(displaced, None)
+
+            try:
+                self.reserve(vehicle_id, trajectory)
+            except RuntimeError:
+                for displaced, slots in surrendered.items():
+                    for pair in slots:
+                        self._table[pair] = displaced
+                    if slots:
+                        self._vehicle_slots[displaced] = slots
+                raise
+
     def release(self, vehicle_id: str) -> int:
         """Free all slots held by vehicle_id. Returns number of slots freed."""
         with self._lock:

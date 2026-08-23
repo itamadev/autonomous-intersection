@@ -71,6 +71,7 @@ class VehicleAgent:
 
     def tick(self, state: VehicleState, sim_time: float) -> None:
         """Call once per simulation tick with the latest vehicle state."""
+        self._note_junction_entry(state)
 
         if state.reservation_status == ReservationStatus.IDLE:
             self._handle_idle(state, sim_time)
@@ -88,6 +89,29 @@ class VehicleAgent:
 
         elif state.reservation_status == ReservationStatus.CLEARING:
             self._check_cleared(state)
+
+    def _note_junction_entry(self, state: VehicleState) -> None:
+        """
+        Record the moment the vehicle enters the junction, before anything else.
+
+        Entering commits it: from here it cannot stop, so its reservation must
+        stop being offered to anyone at any priority.
+
+        This is driven by physical position, not by reservation status, and it
+        runs at the top of the tick for the same reason. The drivers move a
+        vehicle to CLEARING in after_agent_tick(), which is a tick *after* it is
+        physically inside — so a check that waited for CLEARING left a window
+        where a vehicle already in the junction was still displaceable. An
+        emergency request arriving in that window was granted over its tiles,
+        the manager released them, and on_preempted then exempted the crossing
+        vehicle from stopping: two vehicles in one space, the exact hazard the
+        commitment rule exists to prevent.
+        """
+        if not state.is_in_junction or self._was_in_junction:
+            return
+        self._was_in_junction = True
+        if self._target_manager is not None:
+            self._target_manager.mark_committed(self.vehicle_id)
 
     # ------------------------------------------------------------------
     # State handlers
@@ -198,12 +222,7 @@ class VehicleAgent:
         threshold and cannot fire early on a wide junction.
         """
         if state.is_in_junction:
-            if not self._was_in_junction and self._target_manager is not None:
-                # Committed: from here the vehicle cannot yield its space, so
-                # the manager must stop offering it to anyone else.
-                self._target_manager.mark_committed(self.vehicle_id)
-            self._was_in_junction = True
-            return
+            return          # still crossing; entry was recorded at tick start
 
         if not self._was_in_junction:
             return          # not yet entered — still approaching under its grant

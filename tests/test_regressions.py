@@ -535,3 +535,80 @@ class TestTheRunnerAndDriverShareOnePlanner:
         runner = make_scenario_runner(config, use_sumo=False)
         assert runner._planner is runner._driver.planner
         assert runner._planner.tick_duration == pytest.approx(config.tick_duration)
+
+
+class TestCommitmentIsRecordedTheTickTheJunctionIsEntered:
+    """
+    Commitment used to be noted from the CLEARING handler. Both drivers move a
+    vehicle to CLEARING in after_agent_tick(), which runs *after* the agent
+    ticks — so for one tick a vehicle physically inside the junction was still
+    GRANTED and still displaceable.
+
+    In that window an emergency request was granted over its tiles, the manager
+    released them, and on_preempted then exempted the crossing vehicle from
+    stopping: two vehicles in one space, the exact hazard the commitment rule
+    exists to prevent.
+    """
+
+    @staticmethod
+    def _crossing_agent(status: ReservationStatus):
+        sim = SimMock()
+        sim.connect()
+        network = IntersectionNetworkFactory.build(policy_factory=PriorityPolicy)
+        network.register_vehicle_route("car", -50.0, 0.0, 150.0, 0.0)
+        manager = network.get_manager("INT_01")
+        agent = VehicleAgent(
+            "car", sim,
+            TrajectoryPlanner(TileGrid(10, 10), 0.05),
+            SpeedController(sim),
+            network=network,
+        )
+        agent.set_target_manager(manager)
+        state = VehicleState(
+            "car", 0.0, 0.0, 0.0,
+            speed=10.0, heading=90.0,
+            reservation_status=status,
+            road_id=":INT_01_13_0",           # physically inside the junction
+        )
+        return agent, state, manager
+
+    def test_a_granted_vehicle_inside_the_junction_is_committed(self):
+        agent, state, manager = self._crossing_agent(ReservationStatus.GRANTED)
+        agent.tick(state, 10.0)
+
+        assert state.reservation_status is ReservationStatus.GRANTED, (
+            "the driver has not moved it to CLEARING yet — that is the window"
+        )
+        assert "car" in manager._policy._committed
+
+    def test_an_emergency_cannot_take_its_tiles_in_that_window(self):
+        agent, state, manager = self._crossing_agent(ReservationStatus.GRANTED)
+        tiles = [TileTimePair(1, 100)]
+        manager.handle_request(
+            ReservationRequest("car", 4.5, 2.0, 10.0, 8.0, tiles), 0.0
+        )
+        agent.tick(state, 10.0)
+
+        result = manager.handle_request(
+            ReservationRequest(
+                "ambulance", 4.5, 2.0, 10.0, 8.0, tiles,
+                priority=VehiclePriority.EMERGENCY,
+            ),
+            0.0,
+        )
+        assert isinstance(result, ReservationDeny)
+        assert manager.active_reservations() == ["car"]
+
+    def test_a_vehicle_still_approaching_is_not_committed(self):
+        """The guard must not mark everything committed on sight."""
+        agent, state, manager = self._crossing_agent(ReservationStatus.GRANTED)
+        state.road_id = "INT_01_INT_02"       # on the approach, not in the junction
+        agent.tick(state, 10.0)
+        assert "car" not in manager._policy._committed
+
+    def test_commitment_survives_the_move_to_clearing(self):
+        agent, state, manager = self._crossing_agent(ReservationStatus.GRANTED)
+        agent.tick(state, 10.0)
+        state.reservation_status = ReservationStatus.CLEARING   # what the driver does
+        agent.tick(state, 10.05)
+        assert "car" in manager._policy._committed
