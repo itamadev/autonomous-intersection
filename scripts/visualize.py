@@ -15,11 +15,14 @@ Usage:
 Controls:
     SPACE       pause / resume
     UP / DOWN   increase / decrease simulation speed
+    TAB / ] [   switch to the next / previous junction in the network
+    1 - 4       jump straight to a junction
     R           reset simulation
     Q / ESC     quit
 """
 from __future__ import annotations
 
+import os
 import sys
 import math
 import random
@@ -39,7 +42,11 @@ from src.protocol import ReservationRequest, ReservationGrant, ReservationCancel
 from src.state.tile_grid import TileGrid
 from src.state.tile_time_pair import TileTimePair
 from src.analytics.data_collector import DataCollector
+from src.config.config_error import ConfigError
+from src.config.simulation_config import SimulationConfig
 from src.network.mock_topology_loader import MockTopologyLoader
+from src.network.topology import NetworkTopology
+from src.network.topology_loader import make_topology_loader
 
 # ---------------------------------------------------------------------------
 # Layout & rendering constants
@@ -89,6 +96,11 @@ DEMO_DEMAND_MULTIPLIER = 10
 
 # Which of the network's intersections the window shows by default.
 DEFAULT_INTERSECTION = "INT_01"
+
+# Playback speed limits. The keys and --speed share them, so no route into the
+# program can reach a speed the other route would refuse.
+MIN_SPEED, MAX_SPEED = 0.5, 8.0
+SPEED_STEP = 0.5
 
 # Arrivals per tick, from vehicles per hour.
 DENSITY_RATES: Dict[str, float] = {
@@ -233,15 +245,55 @@ class SimVehicle:
 # ---------------------------------------------------------------------------
 # Core simulation state
 # ---------------------------------------------------------------------------
+def load_network_topology(config_path: str = "config/simulation_config.yaml") -> NetworkTopology:
+    """
+    Read the network the rest of the project runs on, not a copy of it.
+
+    Preference order is deliberate: the SUMO .net.xml first, because that is
+    the file sumo-gui draws, so the two windows cannot disagree about where the
+    junctions are; then the config's network section, which is what mock runs
+    use; then the built-in ring.
+
+    Hardcoding the ring here was wrong in a way that only showed up once the
+    network changed: the junctions are not required to sit on a square, and a
+    mini-map drawn from a stale copy would state a layout the simulator had
+    never heard of — confidently, and with no way for a viewer to tell.
+
+    Failure is never fatal. The visualiser is a demonstration, and refusing to
+    open because a config file is mid-edit would be a worse outcome than
+    drawing the default ring and saying so.
+    """
+    try:
+        config = SimulationConfig.load(config_path)
+        loader = make_topology_loader(
+            net_file=(
+                config.sumo_net_file
+                if os.path.isfile(config.sumo_net_file) else None
+            ),
+            network_config=config.network_section,
+        )
+        topology = loader.load()
+        if topology.nodes:
+            return topology
+        print("[visualize] Network has no junctions; using the built-in ring.")
+    except (ConfigError, OSError, KeyError, ValueError) as exc:
+        print(f"[visualize] Could not read the network ({exc.__class__.__name__}); "
+              f"using the built-in ring.")
+    return MockTopologyLoader().load()
+
+
 class IntersectionSim:
     def __init__(
-        self, density: str = "moderate", intersection_id: str = DEFAULT_INTERSECTION
+        self,
+        density: str = "moderate",
+        intersection_id: str = DEFAULT_INTERSECTION,
+        topology: Optional[NetworkTopology] = None,
     ) -> None:
         # The junction on screen is one of the network's real intersections, not
         # an invented one. Taking its id and coordinates from the same topology
         # the study runs on is what lets the panel say where this junction sits
         # rather than just that it exists.
-        self.topology = MockTopologyLoader().load()
+        self.topology = topology if topology is not None else load_network_topology()
         if intersection_id not in self.topology.nodes:
             known = ", ".join(sorted(self.topology.nodes))
             raise SystemExit(
@@ -270,7 +322,7 @@ class IntersectionSim:
 
     # ------------------------------------------------------------------
     def reset(self) -> None:
-        self.__init__(self.density, self.intersection_id)
+        self.__init__(self.density, self.intersection_id, self.topology)
 
     # ------------------------------------------------------------------
     def step(self) -> None:
@@ -866,7 +918,8 @@ class Renderer:
 
         # Controls — compact two-column layout
         line("Controls", C_TEXT_MUTED, font=self.font_sm)
-        ctrl = [("SPC", "pause"), ("R", "reset"), ("↑↓", "speed"), ("Q", "quit")]
+        ctrl = [("SPC", "pause"), ("R", "reset"), ("↑↓", "speed"),
+                ("TAB", "next junction"), ("1-4", "pick junction"), ("Q", "quit")]
         col_w2 = (STATS_W - 8) // 2
         for i in range(0, len(ctrl), 2):
             for j in range(2):
@@ -948,6 +1001,49 @@ class Renderer:
 # ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
+def steps_this_frame(budget: float, speed: float) -> Tuple[int, float]:
+    """
+    How many simulation steps to run this frame, and the budget to carry over.
+
+    The fractional remainder has to survive between frames or speeds below 1x
+    round away to nothing: truncating per frame made every speed under 1.0
+    behave exactly like 1.0, and the slow-motion control did nothing.
+
+    Lives here, called by both main() and its tests, because a test that
+    reimplements this arithmetic passes whatever main() actually does — which is
+    precisely how the original defect went unnoticed.
+    """
+    budget += clamp_speed(speed)
+    steps = int(budget)
+    return steps, budget - steps
+
+
+def next_intersection(current: str, known: List[str], step: int = 1) -> str:
+    """
+    The intersection `step` places along from `current`, wrapping around.
+
+    Ordered by id so the cycle is the same every run and matches the mini-map
+    labels. An unknown current id falls back to the first, which keeps the key
+    working rather than raising in the event loop.
+    """
+    ordered = sorted(known)
+    if current not in ordered:
+        return ordered[0]
+    return ordered[(ordered.index(current) + step) % len(ordered)]
+
+
+def clamp_speed(speed: float) -> float:
+    """
+    Hold a speed inside the range the UP and DOWN keys enforce.
+
+    --speed took any number. Zero froze the display with no way to recover, and
+    a negative one drove the carried budget so far down that UP could not lift
+    it back for minutes — the window kept drawing, so it read as a hang rather
+    than as bad input.
+    """
+    return min(max(speed, MIN_SPEED), MAX_SPEED)
+
+
 def print_welcome(sim: IntersectionSim, speed: float) -> None:
     """
     Say what is about to open, before the window steals the focus.
@@ -976,6 +1072,8 @@ def print_welcome(sim: IntersectionSim, speed: float) -> None:
         "junction stays busy to watch - measured results come from main.py.",
         "",
         "SPACE pause   UP/DOWN speed   R reset   Q quit",
+        "TAB / [ ]     next or previous junction",
+        "1-4           jump straight to a junction",
     ]
 
     inner = max(len(text) for text in lines) + 4
@@ -995,6 +1093,8 @@ def main() -> None:
                         help=f"Which junction of the network to watch "
                              f"(default: {DEFAULT_INTERSECTION})")
     args = parser.parse_args()
+    # Clamped here so the banner reports the speed that will actually be used.
+    args.speed = clamp_speed(args.speed)
 
     sim      = IntersectionSim(density=args.density, intersection_id=args.intersection)
     print_welcome(sim, args.speed)
@@ -1025,20 +1125,37 @@ def main() -> None:
                     paused = not paused
                 elif event.key == pygame.K_r:
                     sim = IntersectionSim(
-                        density=args.density, intersection_id=args.intersection
+                        density=args.density, intersection_id=sim.intersection_id
                     )
+                elif event.key in (pygame.K_TAB, pygame.K_RIGHTBRACKET):
+                    sim = IntersectionSim(
+                        density=args.density,
+                        intersection_id=next_intersection(
+                            sim.intersection_id, list(sim.topology.nodes)
+                        ),
+                    )
+                elif event.key == pygame.K_LEFTBRACKET:
+                    sim = IntersectionSim(
+                        density=args.density,
+                        intersection_id=next_intersection(
+                            sim.intersection_id, list(sim.topology.nodes), step=-1
+                        ),
+                    )
+                elif pygame.K_1 <= event.key <= pygame.K_9:
+                    chosen = sorted(sim.topology.nodes)
+                    index = event.key - pygame.K_1
+                    if index < len(chosen):
+                        sim = IntersectionSim(
+                            density=args.density, intersection_id=chosen[index]
+                        )
                 elif event.key == pygame.K_UP:
-                    speed = min(speed + 0.5, 8.0)
+                    speed = clamp_speed(speed + SPEED_STEP)
                 elif event.key == pygame.K_DOWN:
-                    speed = max(speed - 0.5, 0.5)
+                    speed = clamp_speed(speed - SPEED_STEP)
 
         if not paused:
-            # Carried across frames so speeds below 1x actually slow the sim
-            # down. Truncating per frame made every speed under 1.0 behave
-            # exactly like 1.0, and the slow-motion control did nothing.
-            step_budget += speed
-            while step_budget >= 1.0:
-                step_budget -= 1.0
+            steps, step_budget = steps_this_frame(step_budget, speed)
+            for _ in range(steps):
                 sim.step()
 
         renderer.draw(sim, speed, paused)

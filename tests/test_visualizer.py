@@ -92,18 +92,20 @@ class TestStatePanels:
 class TestPlaybackSpeed:
     """
     Frame stepping truncated to an integer, so every speed below 2x ran at
-    exactly 1x: the slow-motion key and --speed 0.5 both did nothing. The fix
-    carries the fractional remainder between frames, which is what this asserts.
+    exactly 1x: the slow-motion key and --speed 0.5 both did nothing.
+
+    These call visualize.steps_this_frame, the function main()'s loop uses. An
+    earlier version of this class reimplemented that arithmetic, which made it
+    worthless — reverting the fix in main() left every assertion passing, since
+    the test was only ever checking its own copy.
     """
 
     @staticmethod
     def _steps_over(frames: int, speed: float) -> int:
         budget, steps = 0.0, 0
         for _ in range(frames):
-            budget += speed
-            while budget >= 1.0:
-                budget -= 1.0
-                steps += 1
+            advanced, budget = visualize.steps_this_frame(budget, speed)
+            steps += advanced
         return steps
 
     @pytest.mark.parametrize("speed,expected", [
@@ -115,6 +117,54 @@ class TestPlaybackSpeed:
     def test_half_speed_is_slower_than_full(self):
         """The defect exactly: 0.5x and 1.0x used to be indistinguishable."""
         assert self._steps_over(100, 0.5) < self._steps_over(100, 1.0)
+
+    def test_the_remainder_carries_between_frames(self):
+        """A single frame at 0.5x runs nothing; the next one runs the step."""
+        steps, budget = visualize.steps_this_frame(0.0, 0.5)
+        assert steps == 0 and budget == pytest.approx(0.5)
+        steps, budget = visualize.steps_this_frame(budget, 0.5)
+        assert steps == 1 and budget == pytest.approx(0.0)
+
+
+class TestSpeedIsAlwaysUsable:
+    """
+    --speed took any number while the keys clamped to 0.5-8.0. Zero froze the
+    display with no way to recover, and a negative one drove the carried budget
+    so far down that UP could not lift it back for minutes. The window kept
+    drawing throughout, so it read as a hang rather than as bad input.
+    """
+
+    @pytest.mark.parametrize("given,expected", [
+        (0.0, 0.5), (-3.0, 0.5), (0.1, 0.5), (0.5, 0.5),
+        (1.0, 1.0), (8.0, 8.0), (99.0, 8.0),
+    ])
+    def test_speed_is_held_inside_the_usable_range(self, given, expected):
+        assert visualize.clamp_speed(given) == expected
+
+    @pytest.mark.parametrize("speed", [0.0, -1.0, -1000.0])
+    def test_a_useless_speed_still_advances_the_simulation(self, speed):
+        """Nothing a user can type may stop the simulation dead."""
+        budget, steps = 0.0, 0
+        for _ in range(100):
+            advanced, budget = visualize.steps_this_frame(budget, speed)
+            steps += advanced
+        assert steps > 0
+
+    def test_the_budget_never_runs_away_below_zero(self):
+        """
+        A negative speed used to drive the carry deeply negative, so recovering
+        took as many frames as had been wasted.
+        """
+        budget = 0.0
+        for _ in range(100):
+            _, budget = visualize.steps_this_frame(budget, -50.0)
+        assert 0.0 <= budget < 1.0
+
+    def test_the_keys_and_the_flag_share_one_range(self):
+        assert visualize.clamp_speed(visualize.MIN_SPEED - visualize.SPEED_STEP) == \
+            visualize.MIN_SPEED
+        assert visualize.clamp_speed(visualize.MAX_SPEED + visualize.SPEED_STEP) == \
+            visualize.MAX_SPEED
 
 
 class TestTheSimulationStaysConsistent:
@@ -260,4 +310,133 @@ class TestTheViewRendersForEveryJunction:
         sim = visualize.IntersectionSim(density="light")
         only = sim.topology.nodes[sim.intersection_id]
         sim.topology.nodes = {only.intersection_id: only}
+        drawer.draw(sim, 1.0, False)          # must not raise
+
+
+class TestSwitchingJunctions:
+    """
+    The junction could only be chosen at startup, so seeing another one meant
+    quitting and relaunching. TAB, [ ] and the number keys move between them
+    live; this covers the ordering the event loop uses.
+    """
+
+    IDS = ["INT_01", "INT_02", "INT_03", "INT_04"]
+
+    def test_it_advances_in_a_stable_order(self):
+        current, seen = "INT_01", []
+        for _ in range(4):
+            current = visualize.next_intersection(current, self.IDS)
+            seen.append(current)
+        assert seen == ["INT_02", "INT_03", "INT_04", "INT_01"]
+
+    def test_it_wraps_around_in_both_directions(self):
+        assert visualize.next_intersection("INT_04", self.IDS) == "INT_01"
+        assert visualize.next_intersection("INT_01", self.IDS, step=-1) == "INT_04"
+
+    def test_the_order_does_not_depend_on_the_topology_dict(self):
+        """The cycle must match the mini-map labels, which are sorted."""
+        shuffled = ["INT_03", "INT_01", "INT_04", "INT_02"]
+        assert visualize.next_intersection("INT_01", shuffled) == "INT_02"
+
+    def test_an_unknown_current_junction_falls_back(self):
+        """The key must keep working rather than raising inside the event loop."""
+        assert visualize.next_intersection("GONE", self.IDS) == "INT_01"
+
+    def test_switching_carries_the_topology_rather_than_rereading_it(self):
+        """
+        Re-reading the network on every keypress would hit the disk mid-loop.
+        Passing it through also keeps the map stable while the user cycles.
+        """
+        first = visualize.IntersectionSim(density="light")
+        second = visualize.IntersectionSim(
+            density="light", intersection_id="INT_02", topology=first.topology
+        )
+        assert second.topology is first.topology
+
+
+class TestTheNetworkComesFromTheRealSource:
+    """
+    The mini-map used to be drawn from a hardcoded ring. That was invisible
+    while the shipped network happened to be a square, and wrong the moment it
+    was not: the panel would state a layout the simulator had never heard of.
+    """
+
+    def test_it_matches_the_sumo_network_the_gui_would_draw(self):
+        """
+        sumo-gui draws sumo/network.net.xml. If the visualiser drew anything
+        else, the two windows would disagree about where the junctions are.
+        """
+        sumolib = pytest.importorskip("sumolib")  # noqa: F841
+        if not os.path.isfile("sumo/network.net.xml"):
+            pytest.skip("SUMO network not built")
+
+        from src.network.sumo_network_loader import SumoNetworkLoader
+        expected = SumoNetworkLoader("sumo/network.net.xml").load()
+        actual = visualize.load_network_topology()
+
+        assert {
+            n.intersection_id: (n.world_x, n.world_y) for n in actual.nodes.values()
+        } == {
+            n.intersection_id: (n.world_x, n.world_y) for n in expected.nodes.values()
+        }
+
+    def test_a_non_square_network_is_read_as_given(self, tmp_path):
+        """The junctions are not required to sit on a square."""
+        import yaml
+        config = yaml.safe_load(open("config/simulation_config.yaml"))
+        config["sumo"]["net_file"] = "sumo/absent.net.xml"   # force the config path
+        config["network"]["intersections"] = [
+            {"id": "INT_01", "x": 0.0, "y": 0.0},
+            {"id": "INT_02", "x": 160.0, "y": 20.0},
+            {"id": "INT_03", "x": 120.0, "y": 140.0},
+            {"id": "INT_04", "x": 20.0, "y": 90.0},
+        ]
+        path = tmp_path / "skew.yaml"
+        path.write_text(yaml.safe_dump(config))
+
+        topology = visualize.load_network_topology(str(path))
+        assert (topology.nodes["INT_02"].world_x,
+                topology.nodes["INT_02"].world_y) == (160.0, 20.0)
+
+    def test_an_unreadable_config_still_opens_the_window(self, tmp_path, capsys):
+        """
+        A demonstration that refuses to start because a file is mid-edit is a
+        worse outcome than one that draws the default ring and says so.
+        """
+        path = tmp_path / "broken.yaml"
+        path.write_text("simulation: {tick_rate: [unclosed\n")
+
+        topology = visualize.load_network_topology(str(path))
+        assert len(topology.nodes) == 4
+        assert "built-in ring" in capsys.readouterr().out
+
+    def test_a_missing_config_falls_back_too(self, tmp_path, capsys):
+        topology = visualize.load_network_topology(str(tmp_path / "absent.yaml"))
+        assert len(topology.nodes) == 4
+        assert "built-in ring" in capsys.readouterr().out
+
+    def test_the_mini_map_draws_a_non_square_network(self, tmp_path):
+        """The map scales to whatever it is given; a square must not be assumed."""
+        import pygame
+        from src.network.intersection_node import IntersectionNode
+        from src.network.topology import NetworkTopology
+
+        pygame.init()
+        screen = pygame.display.set_mode((visualize.WIN_W, visualize.WIN_H))
+        drawer = visualize.Renderer(
+            screen,
+            pygame.font.SysFont("monospace", 11),
+            pygame.font.SysFont("monospace", 13, bold=True),
+            pygame.font.SysFont("monospace", 16, bold=True),
+        )
+        topology = NetworkTopology()
+        for vid, x, y in (
+            ("INT_01", 0.0, 0.0), ("INT_02", 160.0, 20.0),
+            ("INT_03", 120.0, 140.0), ("INT_04", 20.0, 90.0),
+        ):
+            topology.add_node(IntersectionNode(vid, x, y))
+
+        sim = visualize.IntersectionSim(
+            density="light", intersection_id="INT_03", topology=topology
+        )
         drawer.draw(sim, 1.0, False)          # must not raise

@@ -23,7 +23,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 python main.py --all --repeats 3 --plots   # the full study (~3 min)
-pytest                                     # 506 tests
+pytest                                     # 540 tests
 ```
 
 Run commands from the repository root: paths in `config/simulation_config.yaml` are
@@ -51,9 +51,14 @@ python scripts/visualize.py --intersection INT_03  # any junction in the ring
 python scripts/visualize.py --density heavy --speed 0.5
 ```
 
+`TAB` and `[` `]` move between junctions while it runs, and `1`–`4` jump straight
+to one; `SPACE` pauses and the arrow keys change speed.
+
 The window shows the junction being managed and, in the panel, where it sits in
-the network. Every grant on screen comes from the same `IntersectionManager` the
-study uses; demand is scaled up so the junction stays busy to watch, so nothing
+the network — read from `sumo/network.net.xml` where there is one, so the map
+agrees with what `sumo-gui` draws rather than assuming the junctions sit on a
+square. Every grant on screen comes from the same `IntersectionManager` the study
+uses; demand is scaled up so the junction stays busy to watch, so nothing
 measured comes from here.
 
 To rebuild the road network after editing the node or edge definitions:
@@ -121,7 +126,7 @@ autonomous-intersection-manager/
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
 ├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
-├── tests/                       # 506 tests, 96% coverage
+├── tests/                       # 540 tests, 96% coverage
 ├── main.py
 └── requirements.txt
 ```
