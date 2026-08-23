@@ -175,10 +175,25 @@ class TestExportCsv:
             lines = f.readlines()
         assert len(lines) == 3  # header + 2 rows
 
-    def test_export_no_op_on_empty_results(self, short_runner, tmp_path):
+    def test_empty_results_write_a_header_only_file(self, short_runner, tmp_path):
         out = str(tmp_path / "empty.csv")
         short_runner.export_csv(out)  # no results yet
-        assert not os.path.exists(out)
+        with open(out) as f:
+            lines = f.readlines()
+        assert len(lines) == 1 and lines[0].startswith("scenario_name")
+
+    def test_an_empty_export_overwrites_a_previous_run(self, short_runner, tmp_path):
+        """
+        Regression: an export with nothing to write used to return early. The
+        previous run's file survived, so a scenario that produced no results was
+        read — and charted — as though it had produced the stale ones.
+        """
+        out = tmp_path / "results.csv"
+        short_runner.run_scenario(TrafficDensity.LIGHT, "FIFO")
+        short_runner.export_csv(str(out))
+
+        short_runner.export_csv(str(out), policy_name="Webster")   # no such rows
+        assert len(out.read_text().splitlines()) == 1
 
 
 # ------------------------------------------------------------------

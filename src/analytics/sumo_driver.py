@@ -39,6 +39,10 @@ class SumoDriver(ISimulationDriver):
         self._grid = tile_grid
         self._planner = planner
 
+    @property
+    def planner(self) -> TrajectoryPlanner:
+        return self._planner
+
     def distance_to_intersection(
         self, vehicle_id: str, state: VehicleState, intersection_id: str
     ) -> Optional[float]:

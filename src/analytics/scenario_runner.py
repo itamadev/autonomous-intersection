@@ -1,5 +1,6 @@
 from __future__ import annotations
 import csv
+import os
 from typing import Callable, Dict, List, Optional, Union
 from src.analytics.data_collector import DataCollector
 from src.analytics.metrics_aggregator import MetricsAggregator
@@ -130,13 +131,19 @@ class ScenarioRunner:
         self._intersection_cleared_counts: Dict[str, int] = {}
         self._spawner: Optional[VehicleSpawner] = None
         self._controller = SpeedController(sim)
-        self._planner = TrajectoryPlanner(
-            self._tile_grid, 1.0 / tick_rate,
-            arrival_tolerance_s=late_arrival_threshold_s,
-        )
         self._driver = driver or MockDriver(
-            network=network, tile_grid=self._tile_grid, planner=self._planner
+            network=network,
+            tile_grid=self._tile_grid,
+            planner=TrajectoryPlanner(
+                self._tile_grid, 1.0 / tick_rate,
+                arrival_tolerance_s=late_arrival_threshold_s,
+            ),
         )
+        # Taken from the driver, never built alongside it. The agents plan
+        # trajectories with this planner and the runner derives the timestep it
+        # expires reservations at from the same one, so the two cannot end up on
+        # different time bases however the runner was constructed.
+        self._planner = self._driver.planner
 
     # ------------------------------------------------------------------
     # Public API
@@ -328,7 +335,10 @@ class ScenarioRunner:
 
         Uses stdlib csv.DictWriter — no pandas required.
         Creates the parent directory if it does not exist.
-        Overwrites any existing file at path.
+        Always overwrites any existing file at path, even when the selection is
+        empty: leaving the previous run's file in place would let a run that
+        produced nothing be read, and charted, as though it had produced the
+        results sitting there from before.
 
         Args:
             path:        Filesystem path for the output CSV (e.g. "results/aim.csv").
@@ -340,10 +350,6 @@ class ScenarioRunner:
             m for m in self._results
             if policy_name is None or m.policy_name == policy_name
         ]
-        if not rows:
-            return
-
-        import os
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
 
         fieldnames = [

@@ -3,6 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import List, Optional
 
+from src.agents.vehicle.trajectory_planner import TrajectoryPlanner
 from src.network.vehicle_route import VehicleRoute
 from src.state.tile_time_pair import TileTimePair
 from src.state.vehicle_state import VehicleState
@@ -34,6 +35,20 @@ class ISimulationDriver(ABC):
     third backend means adding an implementation here and changing nothing in
     ScenarioRunner (Open/Closed).
     """
+
+    @property
+    @abstractmethod
+    def planner(self) -> TrajectoryPlanner:
+        """
+        The TrajectoryPlanner this driver builds trajectories with.
+
+        Exposed so the runner uses this one rather than constructing its own.
+        The planner fixes the tick duration that trajectory timesteps are
+        expressed in, and the runner converts simulation time to the timestep it
+        passes to release_expired(). Two planners built from separately-derived
+        numbers would put reservations and their expiry on different time bases,
+        and reservations would be freed early or late with nothing to show why.
+        """
 
     @abstractmethod
     def distance_to_intersection(
