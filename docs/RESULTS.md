@@ -52,7 +52,7 @@ Figures: `wait_time_comparison.png`, `throughput_comparison.png`,
 ### 3.1 AIM removes waiting rather than reducing it
 
 AIM's mean wait is 0.14–0.59 s across the whole demand range against the
-baseline's 4.06–6.16 s — a reduction of **10× to 28×** (89–96%). The gap is far
+baseline's 4.06–6.16 s — a reduction of **9× to 28×** (89–96%). The gap is far
 larger than the run-to-run spread at every level, so it is not an artefact of
 sampling.
 
@@ -234,7 +234,7 @@ arrival-tolerance window is a tuned quantity.
 ## 5. Conclusion
 
 Across a 6× range of demand, reservation-based intersection management delivered
-10–28× lower mean wait, 1.7–3.3× higher throughput, and — at every demand level —
+9–28× lower mean wait, 1.7–3.3× higher throughput, and — at every demand level —
 a worst-case delay shorter than the fixed signal's average. No collisions
 occurred, in a network where the simulator's own right-of-way rules were switched
 off and only the protocol prevented them.

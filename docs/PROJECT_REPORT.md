@@ -57,7 +57,7 @@ collisions.
 
 **Headline results** (mean of 3 repetitions per point):
 
-- **10–28× lower mean wait** than the fixed signal (89–96% reduction), across the
+- **9–28× lower mean wait** than the fixed signal (89–96% reduction), across the
   full demand range.
 - **1.7–3.3× higher throughput**, the gap widest at saturation.
 - **AIM's worst case beats the baseline's average at every demand level** — P95
@@ -447,7 +447,7 @@ Figures: `results/wait_time_comparison.png`, `throughput_comparison.png`,
 
 ### 9.1 AIM removes waiting rather than reducing it
 
-A 10–28× reduction (89–96%), far exceeding the run-to-run spread at every level.
+A 9–28× reduction (89–96%), far exceeding the run-to-run spread at every level.
 The mechanism is structural: a fixed signal holds an approach on red whether or not
 anything conflicting is present, so much of the expected wait is set by the cycle
 rather than by the traffic. A sixfold increase in demand raises the baseline's mean

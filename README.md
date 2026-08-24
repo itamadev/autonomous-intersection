@@ -143,7 +143,7 @@ vehicles at 9.9× less delay**.
 
 Three findings stand out:
 
-- **AIM removes waiting rather than reducing it** — 10–28× lower mean wait, and at
+- **AIM removes waiting rather than reducing it** — 9–28× lower mean wait, and at
   every demand level its *worst case* is shorter than the baseline's *average*. A
   fixed signal stops vehicles whether or not anything conflicting is present, so a
   sixfold rise in demand raises its mean wait by only about half.
