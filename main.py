@@ -162,9 +162,17 @@ def validate_arguments(args) -> None:
     Reject command-line values that cannot produce a meaningful run.
 
     Caught here rather than deep in the runner, so the user gets one clear line
-    instead of a traceback out of the tick loop.
+    instead of a traceback out of the tick loop — and, for a missing run mode,
+    before a SUMO process has been started for a run that was never going to
+    happen. With --gui that meant a window opening and closing again.
     """
     problems = []
+    if not (args.all or args.density or args.peak_hour or args.hour is not None):
+        problems.append(
+            "no run mode given. Use one of: --all, --density <level>, "
+            "--hour <H>, --peak-hour. Flags like --duration and --gui modify a "
+            "run; they do not select one"
+        )
     if args.repeats < 1:
         problems.append(f"--repeats must be at least 1, got {args.repeats}")
     if args.duration is not None and args.duration < 1:
@@ -284,10 +292,6 @@ def main() -> None:
             runner.export_csv(f"{args.output_dir}/baseline_results.csv",
                               policy_name=BASELINE_POLICY)
 
-        else:
-            print("[main] No run mode specified. "
-                  "Use --all, --density <level>, --hour <H> or --peak-hour.")
-            return
     except ConfigError as exc:
         # The calibrated runs open the traffic-volume CSV only once they start,
         # so a wrong path for it lands here rather than at load time. It is the

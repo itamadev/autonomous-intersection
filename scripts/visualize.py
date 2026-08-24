@@ -31,6 +31,7 @@ from __future__ import annotations
 import os
 import sys
 import math
+import textwrap
 import zlib
 import random
 import argparse
@@ -110,6 +111,11 @@ DEFAULT_INTERSECTION = "INT_01"
 
 # Playback speed limits. The keys and --speed share them, so no route into the
 # program can reach a speed the other route would refuse.
+# Widest line the startup banner may contain. One number governs every line it
+# prints: the box is drawn around its longest, so any line that skips the
+# wrapping stretches the frame around all the others.
+BANNER_WIDTH = 66
+
 MIN_SPEED, MAX_SPEED = 0.5, 8.0
 SPEED_STEP = 0.5
 
@@ -1240,7 +1246,7 @@ def clamp_speed(speed: float) -> float:
     return min(max(speed, MIN_SPEED), MAX_SPEED)
 
 
-def _wrapped_controls(junction_count: int, width: int) -> List[str]:
+def _wrapped_controls(junction_count: int, width: int = BANNER_WIDTH) -> List[str]:
     """
     Lay the shared control legend out in lines no wider than `width`.
 
@@ -1274,6 +1280,15 @@ def print_welcome(sim: IntersectionSim, speed: float) -> None:
     real_rate = DENSITY_RATES[sim.density] / TICK_DURATION * 3600 / DEMO_DEMAND_MULTIPLIER
     neighbours = ", ".join(sorted(sim.topology.neighbours(sim.intersection_id)))
 
+    prose = (
+        "Every grant on screen is the project's real IntersectionManager "
+        "answering a real reservation request. Demand is scaled up so the "
+        "junction stays busy to watch - measured results come from main.py."
+    )
+    alternates = (
+        "Also: . ] next, , [ previous, + = - speed, keypad digits"
+    )
+
     lines = [
         "Autonomous Intersection Manager - live visualiser",
         "",
@@ -1286,12 +1301,13 @@ def print_welcome(sim: IntersectionSim, speed: float) -> None:
         f"(shown at {DEMO_DEMAND_MULTIPLIER}x)",
         f"Speed      x{speed:g}",
         "",
-        "Every grant on screen is the project's real IntersectionManager",
-        "answering a real reservation request. Demand is scaled up so the",
-        "junction stays busy to watch - measured results come from main.py.",
+        # Everything below is wrapped to the same width. Hand-wrapping these
+        # let a line slip past the limit and stretch the box around the rest,
+        # which is what the wrapping was added to prevent.
+        *textwrap.wrap(prose, BANNER_WIDTH),
         "",
-        *_wrapped_controls(len(sim.topology.nodes), width=62),
-        "Alternates: . or ] next, , or [ previous, + = - speed, keypad digits",
+        *_wrapped_controls(len(sim.topology.nodes)),
+        *textwrap.wrap(alternates, BANNER_WIDTH),
     ]
 
     inner = max(len(text) for text in lines) + 4

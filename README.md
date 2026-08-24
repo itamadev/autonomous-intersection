@@ -22,7 +22,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 python main.py --all --repeats 3 --plots   # the full study (~3 min)
-pytest                                     # 578 tests
+pytest                                     # 592 tests
 ```
 
 Run commands from the repository root: paths in `config/simulation_config.yaml` are
@@ -58,7 +58,7 @@ To rebuild the road network after editing the node or edge definitions:
 Two different windows, showing two different things. The distinction matters:
 only one of them is the experiment.
 
-| | `python main.py --gui` | `python scripts/visualize.py` |
+| | `python main.py --gui --density light` | `python scripts/visualize.py` |
 |---|---|---|
 | **What it is** | The real run, in SUMO's own viewer | A schematic of the protocol |
 | **Vehicles** | SUMO's car-following model | Simplified constant-speed motion |
@@ -74,9 +74,12 @@ differs is everything around it.
 unsignalled junction, in traffic, without colliding — the claim the study makes.
 
 ```bash
-python main.py --gui --density light      # start light; heavy is hard to follow
-python main.py --gui --duration 60        # a short run
+python main.py --gui --density light                # start light; heavy is hard to follow
+python main.py --gui --density light --duration 60  # a shorter run
 ```
+
+`--gui` and `--duration` modify a run; they do not select one, so a run mode
+(`--density`, `--all`, `--hour` or `--peak-hour`) is always needed alongside them.
 
 Press **Play** in the toolbar to begin stepping, and drag the **delay** slider up
 if vehicles move too fast to watch. The junctions have no traffic lights and
@@ -182,7 +185,7 @@ autonomous-intersection-manager/
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
 ├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
-├── tests/                       # 578 tests, 96% coverage
+├── tests/                       # 592 tests, 96% coverage
 ├── main.py
 └── requirements.txt
 ```

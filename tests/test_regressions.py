@@ -20,6 +20,7 @@ from src.analytics.mock_driver import MockDriver
 from src.analytics.scenario_runner import ScenarioRunner, make_scenario_runner
 from src.analytics.traffic_density import TrafficDensity
 from src.analytics.vehicle_spawner import VehicleSpawner
+from main import build_parser, validate_arguments
 from src.config.config_error import ConfigError
 from src.config.simulation_config import SimulationConfig
 from src.network.factory import IntersectionNetworkFactory
@@ -612,3 +613,50 @@ class TestCommitmentIsRecordedTheTickTheJunctionIsEntered:
         state.reservation_status = ReservationStatus.CLEARING   # what the driver does
         agent.tick(state, 10.05)
         assert "car" in manager._policy._committed
+
+
+class TestARunModeIsRequired:
+    """
+    Flags like --duration and --gui modify a run; they do not select one. Given
+    only those, main() used to load the config, start a SUMO process, print the
+    banner — with --gui, open the window — and only then report that there was
+    nothing to run. The README documented two such commands, so following it
+    produced a window that opened and closed again.
+    """
+
+    @staticmethod
+    def _args(**overrides):
+        parser = build_parser()
+        args = parser.parse_args([])
+        for key, value in overrides.items():
+            setattr(args, key, value)
+        return args
+
+    def test_no_run_mode_is_rejected(self):
+        with pytest.raises(ConfigError, match="no run mode given"):
+            validate_arguments(self._args(duration=60))
+
+    def test_the_message_lists_the_run_modes(self):
+        with pytest.raises(ConfigError, match="--peak-hour"):
+            validate_arguments(self._args(gui=True))
+
+    def test_the_message_explains_what_the_other_flags_do(self):
+        """The confusion is that --duration and --gui look like run modes."""
+        with pytest.raises(ConfigError, match="do not select one"):
+            validate_arguments(self._args(gui=True, duration=60))
+
+    @pytest.mark.parametrize("mode", [
+        {"all": True},
+        {"density": "light"},
+        {"hour": 8},
+        {"peak_hour": True},
+    ])
+    def test_every_run_mode_is_accepted(self, mode):
+        validate_arguments(self._args(**mode))       # must not raise
+
+    def test_hour_zero_counts_as_a_run_mode(self):
+        """Midnight is falsy; `if args.hour` would have rejected it."""
+        validate_arguments(self._args(hour=0))
+
+    def test_a_run_mode_with_modifiers_is_accepted(self):
+        validate_arguments(self._args(density="light", gui=True, duration=60))

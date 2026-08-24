@@ -287,14 +287,36 @@ class TestTheWelcomeMessage:
         text = self._banner()
         assert "keypad" in text and "+ = -" in text
 
-    def test_the_box_stays_rectangular_at_every_junction_count(self):
-        """
-        Regression: joining every binding into one line stretched the frame half
-        again as wide as the text it framed.
-        """
+    def test_the_box_stays_rectangular(self):
         text = self._banner()
         framed = [ln for ln in text.splitlines() if ln.startswith(("|", "+"))]
         assert len({len(ln) for ln in framed}) == 1
+
+    @pytest.mark.parametrize("density", ["light", "heavy"])
+    @pytest.mark.parametrize("junction", ["INT_01", "INT_03"])
+    def test_no_line_is_wider_than_the_banner_width(self, density, junction):
+        """
+        Rectangularity alone is not the property that matters. A single
+        overlong line stretches the frame around every other line, and the box
+        stays perfectly rectangular while doing it — which is how a hardcoded
+        68-character line slipped past the wrapper and widened the banner by a
+        third.
+        """
+        text = self._banner(density=density, intersection_id=junction)
+        for line in text.splitlines():
+            if line.startswith("|"):
+                content = line[3:-1].rstrip()
+                assert len(content) <= visualize.BANNER_WIDTH, (
+                    f"{content!r} is {len(content)} chars, limit is "
+                    f"{visualize.BANNER_WIDTH}"
+                )
+
+    def test_the_box_is_the_banner_width_plus_its_padding(self):
+        """Pins the frame to the constant, not to whatever the longest line is."""
+        framed = [
+            ln for ln in self._banner().splitlines() if ln.startswith("+")
+        ]
+        assert all(len(ln) == visualize.BANNER_WIDTH + 6 for ln in framed)
 
     def test_no_line_overflows_the_border(self):
         """Regression: two lines ran past the frame and looked broken."""
