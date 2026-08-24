@@ -22,7 +22,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 python main.py --all --repeats 3 --plots   # the full study (~3 min)
-pytest                                     # 565 tests
+pytest                                     # 578 tests
 ```
 
 Run commands from the repository root: paths in `config/simulation_config.yaml` are
@@ -98,7 +98,7 @@ python scripts/visualize.py --density heavy --speed 0.5   # slow motion
 |---|---|
 | `TAB`, `]`, `.` | Next junction |
 | `[`, `,` | Previous junction |
-| `1`–`4` | Jump straight to a junction |
+| `1`–`4` | Jump straight to a junction (number row or keypad; as many keys as there are junctions) |
 | `SPACE` | Pause / resume |
 | `UP` / `DOWN` (or `+` / `-`) | Faster / slower, clamped to 0.5x–8x |
 | `R` | Restart this junction |
@@ -182,7 +182,7 @@ autonomous-intersection-manager/
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
 ├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
-├── tests/                       # 565 tests, 96% coverage
+├── tests/                       # 578 tests, 96% coverage
 ├── main.py
 └── requirements.txt
 ```

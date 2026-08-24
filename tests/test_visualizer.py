@@ -219,14 +219,24 @@ class TestTheJunctionHasAnIdentity:
         with pytest.raises(SystemExit, match="INT_01"):
             visualize.IntersectionSim(density="light", intersection_id="INT_99")
 
-    def test_reset_keeps_the_chosen_junction(self):
-        """R restarts the scenario, not the subject."""
+    def test_the_r_key_restarts_the_scenario_not_the_subject(self, capsys):
+        """
+        Driven through handle_key, not through a reset() method. This test used
+        to call IntersectionSim.reset(), which the R key stopped using once
+        switching was added — so it covered a path production no longer took.
+        """
+        import pygame
         sim = visualize.IntersectionSim(density="light", intersection_id="INT_04")
+        capsys.readouterr()
+        view = visualize.ViewState(
+            sim=sim, speed=1.0, paused=False, density="light"
+        )
         for _ in range(50):
-            sim.step()
-        sim.reset()
-        assert sim.intersection_id == "INT_04"
-        assert sim.tick == 0
+            view.sim.step()
+
+        view = visualize.handle_key(pygame.K_r, view)
+        assert view.sim.intersection_id == "INT_04"
+        assert view.sim.tick == 0
 
 
 class TestTheWelcomeMessage:
@@ -260,10 +270,31 @@ class TestTheWelcomeMessage:
         assert "900 veh/hr" in text
         assert f"{visualize.DEMO_DEMAND_MULTIPLIER}x" in text
 
-    def test_it_lists_the_controls(self):
+    def test_it_lists_every_control_the_panel_lists(self):
+        """
+        Banner and panel read from control_legend, so neither can document a
+        key the other does not.
+        """
         text = self._banner()
-        for key in ("SPACE", "R", "Q"):
-            assert key in text
+        for key, what in visualize.control_legend(4):
+            assert f"{key} {what}" in text
+
+    def test_it_mentions_the_alternate_bindings(self):
+        """
+        . , + = - and the keypad are bound but absent from the main legend,
+        which has no room. They were documented only in the README.
+        """
+        text = self._banner()
+        assert "keypad" in text and "+ = -" in text
+
+    def test_the_box_stays_rectangular_at_every_junction_count(self):
+        """
+        Regression: joining every binding into one line stretched the frame half
+        again as wide as the text it framed.
+        """
+        text = self._banner()
+        framed = [ln for ln in text.splitlines() if ln.startswith(("|", "+"))]
+        assert len({len(ln) for ln in framed}) == 1
 
     def test_no_line_overflows_the_border(self):
         """Regression: two lines ran past the frame and looked broken."""
@@ -453,14 +484,44 @@ class TestThePanelFitsInTheWindow:
             f"the controls legend is drawn last and would be cut off"
         )
 
-    def test_the_controls_legend_is_ascii(self):
+    @pytest.mark.parametrize("junctions", [1, 4, 9, 20])
+    def test_the_controls_legend_is_ascii(self, junctions):
         """
         A glyph the panel font lacks renders as an empty box, which reads as a
         broken key rather than a missing character.
+
+        Asserted against the legend itself. The earlier version sliced the
+        source between two independent str.index calls, so reordering those two
+        lines made the slice empty — and an empty string is ASCII, so the guard
+        would have passed while checking nothing.
+        """
+        for key, description in visualize.control_legend(junctions):
+            assert key.isascii() and description.isascii()
+
+    def test_the_status_row_is_ascii_too(self):
+        """
+        The same rule, on the row that carries the speed. It rendered a
+        multiplication sign, which is the exact glyph risk the ASCII rule was
+        introduced to remove.
         """
         source = pathlib.Path(visualize.__file__).read_text()
-        legend = source[source.index("ctrl = ["):source.index("col_w2 = ")]
-        assert legend.isascii()
+        status = next(
+            line for line in source.splitlines() if 'status = "PAUSED"' in line
+        )
+        assert status.isascii()
+
+    @pytest.mark.parametrize("junctions,expected", [
+        (1, "1"), (4, "1-4"), (7, "1-7"), (20, "1-9"),
+    ])
+    def test_the_legend_matches_the_junctions_that_exist(self, junctions, expected):
+        """
+        The range was hardcoded to "1-4" while the keys bind 1-9 and the count
+        comes from the config, so a fifth junction left key 5 working and
+        undocumented. It never promises more keys than there are junctions, nor
+        more than the bindings provide.
+        """
+        keys = dict(visualize.control_legend(junctions))
+        assert keys[expected] == "pick junction"
 
 
 class TestTheNetworkComesFromTheRealSource:
@@ -652,3 +713,28 @@ class TestAKeypressReachesTheHandler:
         pygame.event.clear()
         before = view.sim.intersection_id
         assert visualize.pump_events(view).sim.intersection_id == before
+
+
+class TestTheControlLegendFitsItsColumns:
+    """
+    The panel draws the legend in two fixed-width columns with no wrapping, so
+    an entry wider than its column runs into its neighbour. "TAB ]/[
+    next/prev junction" did exactly that, overlapping "1-4 pick junction".
+    """
+
+    @pytest.fixture(scope="class")
+    def font(self):
+        import pygame
+        pygame.init()
+        pygame.display.set_mode((visualize.WIN_W, visualize.WIN_H))
+        return pygame.font.SysFont("monospace", 11)
+
+    @pytest.mark.parametrize("junctions", [4, 9, 20])
+    def test_every_entry_fits_its_column(self, font, junctions):
+        column = (visualize.STATS_W - 8) // 2
+        for key, what in visualize.control_legend(junctions):
+            width = font.render(f"{key} {what}", True, (255, 255, 255)).get_width()
+            assert width <= column, (
+                f"'{key} {what}' is {width}px wide, column is {column}px — "
+                f"it will overlap the entry beside it"
+            )

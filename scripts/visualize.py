@@ -13,18 +13,25 @@ Usage:
     python scripts/visualize.py --intersection INT_03
 
 Controls:
-    SPACE       pause / resume
-    UP / DOWN   increase / decrease simulation speed
-    TAB / ] [   switch to the next / previous junction in the network
-    1 - 4       jump straight to a junction
-    R           reset simulation
-    Q / ESC     quit
+    SPACE           pause / resume
+    UP / DOWN       increase / decrease simulation speed (also + = and -)
+    TAB / ] / .     switch to the next junction in the network
+    [ / ,           switch to the previous junction
+    1 - 9           jump straight to a junction, number row or keypad
+                    (only as many as the network has)
+    R               restart the current junction
+    Q / ESC         quit
+
+The bindings themselves live in the K_* constants below; control_legend() is
+what the panel and the startup banner display, so those two cannot drift from
+each other. This block is the one copy a reader sees before running it.
 """
 from __future__ import annotations
 
 import os
 import sys
 import math
+import zlib
 import random
 import argparse
 import itertools
@@ -125,6 +132,34 @@ KEYPAD_NUMBERS   = (
     pygame.K_KP1, pygame.K_KP2, pygame.K_KP3, pygame.K_KP4, pygame.K_KP5,
     pygame.K_KP6, pygame.K_KP7, pygame.K_KP8, pygame.K_KP9,
 )
+
+
+def control_legend(junction_count: int) -> List[Tuple[str, str]]:
+    """
+    The controls, as one list for the panel and the startup banner to share.
+
+    The junction range is computed from how many junctions there actually are,
+    because that comes from the config and the README invites editing it. A
+    hardcoded "1-4" was wrong the moment a fifth junction was added: the key
+    worked and nothing said so.
+
+    ASCII only. The panel's monospace font has no arrow or multiplication
+    glyphs, and a missing glyph renders as an empty box, which reads as a broken
+    key rather than a missing character.
+
+    Entries are kept short because the panel lays them out in two columns; a
+    long one runs into its neighbour rather than wrapping.
+    """
+    highest = min(junction_count, len(NUMBER_KEYS))
+    picker = "1" if highest <= 1 else f"1-{highest}"
+    return [
+        ("SPC", "pause"),
+        ("UP/DN", "speed"),
+        ("TAB/[ ]", "next/prev"),
+        (picker, "pick junction"),
+        ("R", "reset"),
+        ("Q", "quit"),
+    ]
 
 # Arrivals per tick, from vehicles per hour.
 DENSITY_RATES: Dict[str, float] = {
@@ -384,12 +419,20 @@ class IntersectionSim:
         self._sparkline: List[int] = []
         self._spark_accum   = 0
         self._spark_last    = 0
-        random.seed(42)
+
+        # Seeded from the junction id, so each one shows its own traffic while
+        # staying reproducible run to run. A single fixed seed made every
+        # junction replay byte-identical arrivals, which meant switching
+        # between them changed the label and nothing else.
+        #
+        # Owned rather than global: random.seed(42) reset the interpreter's RNG
+        # for the whole process, so anything else drawing from it was silently
+        # made deterministic by opening the visualiser.
+        self._rng = random.Random(
+            zlib.crc32(intersection_id.encode()) if intersection_id else 42
+        )
 
     # ------------------------------------------------------------------
-    def reset(self) -> None:
-        self.__init__(self.density, self.intersection_id, self.topology)
-
     # ------------------------------------------------------------------
     def step(self) -> None:
         """Advance simulation by one tick."""
@@ -413,8 +456,8 @@ class IntersectionSim:
         self._spawn_accum += rate
         while self._spawn_accum >= 1.0:
             self._spawn_accum -= 1.0
-            direction = random.choice(list(LANE_DEFS.keys()))
-            defn = random.choice(LANE_DEFS[direction])
+            direction = self._rng.choice(list(LANE_DEFS.keys()))
+            defn = self._rng.choice(LANE_DEFS[direction])
             sx, sy = defn["spawn"]
             v = SimVehicle(
                 vid=f"V{next(_vid_counter):04d}",
@@ -858,7 +901,11 @@ class Renderer:
         hrule()
 
         # Sim status
-        status = "PAUSED" if paused else f"×{speed:.0f} speed"
+        # ASCII "x" and %g: the panel font has no multiplication sign, and
+        # rounding to whole numbers printed every half-step wrongly - 0.5x as
+        # "x0", and both 1.5x and 2.5x as "x2" - while the startup banner
+        # printed the same value correctly, so the two disagreed on screen.
+        status = "PAUSED" if paused else f"x{speed:g} speed"
         line(f"Tick   {sim.tick:>6}", C_TEXT_MUTED)
         line(f"Status {status}", STATE_COLORS["GRANTED"] if not paused else STATE_COLORS["DENIED"])
         line("Policy FIFO", C_TEXT_MUTED)
@@ -987,10 +1034,7 @@ class Renderer:
 
         # Controls — compact two-column layout
         line("Controls", C_TEXT_MUTED, font=self.font_sm)
-        # ASCII only: the panel's monospace font has no arrow glyphs, and a
-        # missing glyph renders as an empty box, which reads as a broken key.
-        ctrl = [("SPC", "pause"), ("R", "reset"), ("UP/DN", "speed"),
-                ("TAB", "next junction"), ("1-4", "pick junction"), ("Q", "quit")]
+        ctrl = control_legend(len(sim.topology.nodes))
         col_w2 = (STATS_W - 8) // 2
         for i in range(0, len(ctrl), 2):
             for j in range(2):
@@ -1196,6 +1240,29 @@ def clamp_speed(speed: float) -> float:
     return min(max(speed, MIN_SPEED), MAX_SPEED)
 
 
+def _wrapped_controls(junction_count: int, width: int) -> List[str]:
+    """
+    Lay the shared control legend out in lines no wider than `width`.
+
+    Wrapped rather than joined into one line: the banner draws a box around its
+    longest line, and a single run of every binding stretched it half again as
+    wide as the text it framed.
+    """
+    lines: List[str] = []
+    current = ""
+    for key, what in control_legend(junction_count):
+        entry = f"{key} {what}"
+        candidate = f"{current}   {entry}" if current else entry
+        if len(candidate) > width and current:
+            lines.append(current)
+            current = entry
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines
+
+
 def print_welcome(sim: IntersectionSim, speed: float) -> None:
     """
     Say what is about to open, before the window steals the focus.
@@ -1223,9 +1290,8 @@ def print_welcome(sim: IntersectionSim, speed: float) -> None:
         "answering a real reservation request. Demand is scaled up so the",
         "junction stays busy to watch - measured results come from main.py.",
         "",
-        "SPACE pause   UP/DOWN speed   R reset   Q quit",
-        "TAB / [ ]     next or previous junction",
-        "1-4           jump straight to a junction",
+        *_wrapped_controls(len(sim.topology.nodes), width=62),
+        "Alternates: . or ] next, , or [ previous, + = - speed, keypad digits",
     ]
 
     inner = max(len(text) for text in lines) + 4
@@ -1261,8 +1327,6 @@ def main() -> None:
     font_lg = pygame.font.SysFont("monospace", 16, bold=True)
 
     renderer = Renderer(screen, font_sm, font_md, font_lg)
-    speed    = args.speed
-    paused   = False
     step_budget = 0.0
     fps      = 60
 
