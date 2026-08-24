@@ -36,7 +36,7 @@ import zlib
 import random
 import argparse
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -104,7 +104,15 @@ SPARKLINE_BARS       = 22           # bars kept in rolling window
 #
 # Nothing measured is read from here: the reported results come from
 # ScenarioRunner, which uses the rates in simulation_config.yaml unscaled.
-DEMO_DEMAND_MULTIPLIER = 10
+#
+# The figure is 3 rather than 10 because the junction's real capacity is now
+# visible. While a request reserved a single instant per tile, the table looked
+# roughly five times more permissive than the junction is, and 10x fitted. Once
+# a tile is held for every tick a vehicle is inside it, 10x is well past
+# saturation: 90%+ of requests refused, queues that never clear, and no
+# crossings left to watch. At 3x the junction is busy, contention is visible,
+# and traffic still flows.
+DEMO_DEMAND_MULTIPLIER = 3
 
 # Which of the network's intersections the window shows by default.
 DEFAULT_INTERSECTION = "INT_01"
@@ -285,6 +293,10 @@ class SimVehicle:
     request_id: Optional[str] = None
     grant: Optional[ReservationGrant] = None
     tile_index: int = 0            # progress through intersection tiles
+    # Tick at which each reserved tile becomes this vehicle's, straight from
+    # the grant. Crossing is driven from these rather than from a speed, so the
+    # space a vehicle occupies is the space it was actually granted.
+    tile_ticks: List[int] = field(default_factory=list)
     spawn_tick: int = 0
     request_tick: int = 0
     ticks_since_deny: int = 0
@@ -548,36 +560,26 @@ class IntersectionSim:
             return
 
         elif v.state == "GRANTED":
-            v.x += v.dx * VEHICLE_SPEED_MS * TICK_DURATION
-            v.y += v.dy * VEHICLE_SPEED_MS * TICK_DURATION
+            # Approach, but do not cross the stop line before the tick the
+            # first tile was reserved for. Entering early is what made two
+            # vehicles meet inside the junction: both held a reservation on the
+            # tile, at different timesteps, and arrived at the same one.
+            entry_tick = v.tile_ticks[0] if v.tile_ticks else self.tick
+            early = self.tick < entry_tick
+            at_line = v.dist_to_centre <= half + 0.5
+            if not (early and at_line):
+                v.x += v.dx * VEHICLE_SPEED_MS * TICK_DURATION
+                v.y += v.dy * VEHICLE_SPEED_MS * TICK_DURATION
             if v.inside_intersection:
                 v.state = "CLEARING"
-                # Start from the first tile that is at or ahead of current position
-                prog = v.x * v.dx + v.y * v.dy
-                v.tile_index = len(v.tiles)  # fallback: past all tiles
-                for i, (r, c) in enumerate(v.tiles):
-                    if (c * 2 - 9) * v.dx + (r * 2 - 9) * v.dy >= prog:
-                        v.tile_index = i
-                        break
+                v.tile_index = 0
 
         elif v.state == "CLEARING":
             step = VEHICLE_SPEED_MS * TICK_DURATION
-            if v.tile_index < len(v.tiles):
-                r, c = v.tiles[v.tile_index]
-                tx, ty = float(c * 2 - 9), float(r * 2 - 9)
-                ddx, ddy = tx - v.x, ty - v.y
-                dist = math.hypot(ddx, ddy)
-                if dist <= step:
-                    v.x, v.y = tx, ty
-                    v.tile_index += 1
-                else:
-                    inv = 1.0 / dist
-                    v.x += ddx * inv * step
-                    v.y += ddy * inv * step
-                    v.dx = ddx * inv   # keep arrow pointing along actual heading
-                    v.dy = ddy * inv
-            else:
-                # All tiles done — continue in last heading until off-grid
+            placed = self._place_on_schedule(v)
+            if not placed:
+                # Past the last reserved tile — carry on in the last heading
+                # until off-grid.
                 v.x += v.dx * step
                 v.y += v.dy * step
             # Exit check
@@ -606,13 +608,32 @@ class IntersectionSim:
         travel_ticks = int(v.dist_to_centre / (VEHICLE_SPEED_MS * TICK_DURATION))
         arrival_tick  = self.tick + travel_ticks
 
-        trajectory = [
-            TileTimePair(
-                tile_id=self.grid.tile_id(row, col),
-                timestep=arrival_tick + i * TICKS_PER_TILE,
+        # A tile is reserved for every tick the vehicle is in it, plus one for
+        # the transition into the next. Reserving a single instant per tile —
+        # which is what this did — left the table technically exclusive and
+        # practically useless: a vehicle occupies a tile for TICKS_PER_TILE
+        # ticks, so two vehicles could hold the same tile one tick apart, both
+        # be perfectly on schedule, and still be inside it together.
+        # When each tile becomes this vehicle's. Computed here and handed to
+        # the vehicle on grant, rather than recovered from the reservation by
+        # assuming a fixed number of entries per tile — an assumption the
+        # longer final window already broke once.
+        schedule = [arrival_tick + i * TICKS_PER_TILE for i in range(len(tiles))]
+
+        trajectory = []
+        for i, (row, col) in enumerate(tiles):
+            # The last tile is held longer. Past its schedule a vehicle keeps
+            # rolling until it is off the grid, holding nothing, and could clip
+            # the exit tile just as another vehicle's schedule brought it in.
+            # Every clash that survived the per-tick windows was this one.
+            dwell = TICKS_PER_TILE * (2 if i == len(tiles) - 1 else 1)
+            trajectory.extend(
+                TileTimePair(
+                    tile_id=self.grid.tile_id(row, col),
+                    timestep=arrival_tick + i * TICKS_PER_TILE + offset,
+                )
+                for offset in range(dwell + 1)
             )
-            for i, (row, col) in enumerate(tiles)
-        ]
 
         req = ReservationRequest(
             vehicle_id=v.vid,
@@ -630,11 +651,55 @@ class IntersectionSim:
             v.state      = "GRANTED"
             v.grant      = result
             v.request_id = result.request_id
+            v.tile_ticks = schedule
             self.collector.notify_grant(result, float(self.tick))
         else:
             v.state           = "DENIED"
             v.ticks_since_deny = 0
             self.collector.notify_deny(result, float(self.tick))
+
+    # ------------------------------------------------------------------
+    def _place_on_schedule(self, v: SimVehicle) -> bool:
+        """
+        Put a crossing vehicle where its grant says it should be, this tick.
+
+        The reservation is a set of tile-and-timestep pairs, and the table
+        guarantees no two vehicles hold the same pair. Driving the crossing from
+        those timesteps is what carries that guarantee onto the screen: before,
+        the vehicle moved at a constant speed towards each tile in turn, so two
+        vehicles holding the same tile at *different* timesteps could reach it
+        on the same tick and be drawn on top of each other. The protocol had not
+        failed; the picture simply was not showing what it had decided.
+
+        Returns False once the schedule is exhausted.
+        """
+        ticks, tiles = v.tile_ticks, v.tiles
+        if not ticks or self.tick >= ticks[-1]:
+            return False
+
+        centre = lambda i: (float(tiles[i][1] * 2 - 9), float(tiles[i][0] * 2 - 9))
+
+        index = 0
+        for i in range(len(ticks) - 1):
+            if ticks[i] <= self.tick < ticks[i + 1]:
+                index = i
+                break
+        else:
+            index = 0 if self.tick < ticks[0] else len(ticks) - 1
+
+        v.tile_index = index
+        x0, y0 = centre(index)
+        if index + 1 < len(tiles):
+            x1, y1 = centre(index + 1)
+            span = max(1, ticks[index + 1] - ticks[index])
+            frac = min(1.0, max(0.0, (self.tick - ticks[index]) / span))
+            v.x, v.y = x0 + (x1 - x0) * frac, y0 + (y1 - y0) * frac
+            heading = math.hypot(x1 - x0, y1 - y0)
+            if heading > 0:
+                v.dx, v.dy = (x1 - x0) / heading, (y1 - y0) / heading
+        else:
+            v.x, v.y = x0, y0
+        return True
 
     # ------------------------------------------------------------------
     def _refresh_reserved_tiles(self) -> None:

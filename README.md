@@ -22,7 +22,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 python main.py --all --repeats 3 --plots   # the full study (~3 min)
-pytest                                     # 592 tests
+pytest                                     # 603 tests
 ```
 
 Run commands from the repository root: paths in `config/simulation_config.yaml` are
@@ -63,7 +63,7 @@ only one of them is the experiment.
 | **What it is** | The real run, in SUMO's own viewer | A schematic of the protocol |
 | **Vehicles** | SUMO's car-following model | Simplified constant-speed motion |
 | **Network** | The full 4-junction ring | One junction, filling the window |
-| **Demand** | Exactly what the config says | Scaled up 10x so it stays busy |
+| **Demand** | Exactly what the config says | Scaled up 3x so it stays busy |
 | **Reservations** | Not drawn — SUMO has no idea they exist | Every tile, coloured by owner |
 | **Feeds the results?** | **Yes** — this is what is measured | **No** — nothing reported comes from it |
 
@@ -185,7 +185,7 @@ autonomous-intersection-manager/
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
 ├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
-├── tests/                       # 592 tests, 96% coverage
+├── tests/                       # 603 tests, 96% coverage
 ├── main.py
 └── requirements.txt
 ```

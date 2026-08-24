@@ -760,3 +760,123 @@ class TestTheControlLegendFitsItsColumns:
                 f"'{key} {what}' is {width}px wide, column is {column}px — "
                 f"it will overlap the entry beside it"
             )
+
+
+class TestNoTwoVehiclesShareASpace:
+    """
+    The visualiser exists to demonstrate that the protocol keeps vehicles apart.
+    It used to draw them driving through each other, which is the opposite claim.
+
+    The protocol was never at fault — the reservation table double-booked
+    nothing — but the picture did not follow it. Three things were wrong:
+    crossing was driven by a constant speed rather than by the granted
+    timesteps; a request reserved a single instant per tile when a vehicle sits
+    in one for several ticks; and a vehicle past its schedule kept rolling
+    across the exit tile holding nothing.
+    """
+
+    @staticmethod
+    def _tile_of(v):
+        col = int((v.x + visualize.INTERSECTION_M / 2) / visualize.TILE_M)
+        row = int((v.y + visualize.INTERSECTION_M / 2) / visualize.TILE_M)
+        return (row, col) if 0 <= row < 10 and 0 <= col < 10 else None
+
+    def _clashes(self, sim, ticks):
+        """Ticks on which two vehicles from different approaches share a tile."""
+        found = 0
+        for _ in range(ticks):
+            sim.step()
+            occupied = {}
+            for v in sim.vehicles:
+                tile = self._tile_of(v)
+                if tile is None:
+                    continue
+                other = occupied.get(tile)
+                if other is not None and other.direction != v.direction:
+                    found += 1
+                occupied[tile] = v
+        return found
+
+    @pytest.mark.parametrize(
+        "density", ["light", "moderate", "heavy", "saturated"]
+    )
+    def test_no_two_vehicles_occupy_one_tile(self, density, capsys):
+        sim = visualize.IntersectionSim(density=density)
+        capsys.readouterr()
+        assert self._clashes(sim, 6000) == 0
+
+    @pytest.mark.parametrize("junction", ["INT_02", "INT_03", "INT_04"])
+    def test_it_holds_at_every_junction(self, junction, capsys):
+        sim = visualize.IntersectionSim(density="heavy", intersection_id=junction)
+        capsys.readouterr()
+        assert self._clashes(sim, 6000) == 0
+
+    def test_the_manager_never_double_books_a_slot(self, capsys):
+        """
+        The protocol's own guarantee, checked separately from the drawing: if
+        this ever fails the fault is in the reservation table, not the demo.
+        """
+        sim = visualize.IntersectionSim(density="saturated")
+        capsys.readouterr()
+        for _ in range(4000):
+            sim.step()
+            table = sim.manager._table
+            with table._lock:
+                assert len(table._table) == len(set(table._table))
+        assert sim.manager.grant_count > 0
+
+    def test_a_vehicle_only_stands_on_tiles_it_reserved(self, capsys):
+        sim = visualize.IntersectionSim(density="heavy")
+        capsys.readouterr()
+        for _ in range(4000):
+            sim.step()
+            for v in sim.vehicles:
+                if v.state not in ("GRANTED", "CLEARING"):
+                    continue
+                tile = self._tile_of(v)
+                if tile is not None:
+                    assert tile in v.tiles
+
+    def test_crossing_follows_the_granted_timesteps(self, capsys):
+        """
+        A vehicle inside the junction must be on the tile its grant assigned to
+        this tick, not merely on some tile it holds.
+        """
+        sim = visualize.IntersectionSim(density="moderate")
+        capsys.readouterr()
+        checked = 0
+        for _ in range(4000):
+            sim.step()
+            for v in sim.vehicles:
+                if v.state != "CLEARING" or not v.tile_ticks:
+                    continue
+                if sim.tick >= v.tile_ticks[-1]:
+                    continue                       # past the schedule, on its way out
+                here = self._tile_of(v)
+                if here is None:
+                    continue
+                # Placed on the tile the schedule has reached, or partway into
+                # the next one — it interpolates between the two.
+                ahead = min(v.tile_index + 1, len(v.tiles) - 1)
+                assert here in (v.tiles[v.tile_index], v.tiles[ahead]), (
+                    f"{v.vid} is on {here}, schedule says "
+                    f"{v.tiles[v.tile_index]} -> {v.tiles[ahead]}"
+                )
+                checked += 1
+        assert checked > 100, "the crossing path was barely exercised"
+
+    def test_traffic_still_flows_at_every_density(self, capsys):
+        """
+        A junction that admits nobody would also have no clashes. The demand
+        multiplier is set so the junction is busy and still moving.
+        """
+        for density in ("light", "moderate", "heavy", "saturated"):
+            sim = visualize.IntersectionSim(density=density)
+            capsys.readouterr()
+            for _ in range(6000):
+                sim.step()
+            assert sim.completed > 20, f"{density}: only {sim.completed} crossings"
+            assert sim.manager.denial_rate < 0.6, (
+                f"{density}: {sim.manager.denial_rate:.0%} refused — the demand "
+                f"multiplier is past the junction's capacity"
+            )
