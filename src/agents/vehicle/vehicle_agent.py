@@ -10,7 +10,8 @@ from src.protocol.reservation_grant import ReservationGrant
 from src.state.reservation_status import ReservationStatus
 from src.state.vehicle_state import VehicleState
 
-if TYPE_CHECKING:
+if TYPE_CHECKING:  # pragma: no cover - these imports would cycle at runtime
+    from src.analytics.simulation_driver import ISimulationDriver
     from src.network.intersection_network import IntersectionNetwork
 
 
@@ -43,6 +44,7 @@ class VehicleAgent:
         controller: SpeedController,
         network: Optional[IntersectionNetwork] = None,
         late_arrival_threshold_s: float = _DEFAULT_LATE_ARRIVAL_THRESHOLD_S,
+        driver: Optional["ISimulationDriver"] = None,
     ) -> None:
         """
         Args:
@@ -50,6 +52,13 @@ class VehicleAgent:
                                       may fall before it cancels and re-requests.
                                       Must match the planner's arrival tolerance;
                                       ScenarioRunner passes one value to both.
+            driver:                   World model used to measure the distance to
+                                      the junction ahead. It must be the one the
+                                      request path uses: asking a different source
+                                      let the stop-line rule and the reservation
+                                      disagree about whether a junction was even
+                                      there. Falls back to the simulator when
+                                      absent.
         """
         self.vehicle_id = vehicle_id
         self._late_arrival_threshold_s = late_arrival_threshold_s
@@ -57,6 +66,7 @@ class VehicleAgent:
         self._planner = planner
         self._controller = controller
         self._network: Optional[IntersectionNetwork] = network
+        self._driver = driver
 
         self._current_grant: Optional[ReservationGrant] = None
         self._current_deny: Optional[ReservationDeny] = None
@@ -71,7 +81,7 @@ class VehicleAgent:
 
     def tick(self, state: VehicleState, sim_time: float) -> None:
         """Call once per simulation tick with the latest vehicle state."""
-        self._note_junction_entry(state)
+        self.note_junction_entry(state)
 
         if state.reservation_status == ReservationStatus.IDLE:
             self._handle_idle(state, sim_time)
@@ -90,9 +100,17 @@ class VehicleAgent:
         elif state.reservation_status == ReservationStatus.CLEARING:
             self._check_cleared(state)
 
-    def _note_junction_entry(self, state: VehicleState) -> None:
+    def note_junction_entry(self, state: VehicleState) -> None:
         """
         Record the moment the vehicle enters the junction, before anything else.
+
+        Public and idempotent, because the ordering matters beyond one agent.
+        ScenarioRunner calls it for every vehicle before it evaluates any
+        request: within a single tick it asks one agent for a reservation before
+        another has ticked, so a vehicle that entered the junction this tick
+        would not yet be committed when an emergency request was judged against
+        its tiles. tick() still calls it, so an agent driven on its own is
+        correct too.
 
         Entering commits it: from here it cannot stop, so its reservation must
         stop being offered to anyone at any priority.
@@ -182,17 +200,37 @@ class VehicleAgent:
 
         A vehicle with no junction ahead, or already inside one, is left to the
         simulator's own car-following model.
+
+        The distance comes from the same world model the request path measures
+        against. It used to come from the simulator directly, which SimMock only
+        answers for test-staged vehicles — so on every mock run this found no
+        junction ahead and handed the vehicle back to the car-following model.
+        The invariant this method exists to enforce was never enforced there at
+        all, in the mode used for CI.
         """
         if state.is_in_junction:
             return
 
-        ahead = self._sim.next_junction(self.vehicle_id)
-        if ahead is None:
+        distance_m = self._distance_to_junction_ahead(state)
+        if distance_m is None:
             self._sim.release_speed_control(self.vehicle_id)
             return
 
-        _, distance_m = ahead
         self._controller.brake_for_stop_line(self.vehicle_id, distance_m=distance_m)
+
+    def _distance_to_junction_ahead(self, state: VehicleState) -> Optional[float]:
+        """Metres to the junction this vehicle is approaching, or None."""
+        if self._driver is not None and self._network is not None:
+            route = self._network.get_route(self.vehicle_id)
+            intersection_id = route.current_intersection_id if route else None
+            if intersection_id is None:
+                return None
+            return self._driver.distance_to_intersection(
+                self.vehicle_id, state, intersection_id
+            )
+
+        ahead = self._sim.next_junction(self.vehicle_id)
+        return None if ahead is None else ahead[1]
 
     def _check_late_arrival(self, state: VehicleState, sim_time: float) -> None:
         """

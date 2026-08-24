@@ -85,10 +85,28 @@ class TestCollectorRecording:
         collector.notify_cancel(ReservationCancel("v1", "r1", reason="late"))
         assert len(collector.cancellations) == 1
 
-    def test_accumulates_collisions(self, collector):
+    def test_collisions_are_a_peak_not_a_running_total(self, collector):
+        """
+        The simulator reports how many vehicles are colliding *now*, not how
+        many collisions have happened. Summing it counted one crash once per
+        step it persisted, so a single collision lasting half a second was
+        reported as ten.
+        """
         collector.notify_collisions(2)
+        collector.notify_collisions(2)
+        collector.notify_collisions(2)
+        assert collector.collisions == 2
+
+    def test_the_worst_moment_is_kept(self, collector):
         collector.notify_collisions(1)
+        collector.notify_collisions(3)
+        collector.notify_collisions(0)
         assert collector.collisions == 3
+
+    def test_a_clean_run_reports_none(self, collector):
+        for _ in range(100):
+            collector.notify_collisions(0)
+        assert collector.collisions == 0
 
     def test_reset_clears_everything(self, collector):
         collector.notify_request("v1", 10.0)

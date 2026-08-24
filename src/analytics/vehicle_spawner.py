@@ -145,7 +145,11 @@ class VehicleSpawner:
             spawn_point_index=config.spawn_point_index,
         )
         self._spawned_count += 1
-        self._next_spawn_time = sim_time + self._draw_next_interval()
+        # Advanced from the time the spawn was due, not from the time it was
+        # noticed. Rebasing on sim_time threw away the overshoot — up to a tick
+        # each time — so arrivals came in slightly under the configured rate and
+        # the gaps were no longer exponentially distributed.
+        self._next_spawn_time += self._draw_next_interval()
         return vehicle_id, config
 
     def _maybe_promote_to_emergency(self, config: SpawnConfig) -> SpawnConfig:

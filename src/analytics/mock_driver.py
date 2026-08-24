@@ -61,7 +61,15 @@ class MockDriver(ISimulationDriver):
         distance_m: float,
         speed: float,
     ) -> List[TileTimePair]:
-        arrival_tick = self._planner.arrival_timestep(sim_time, distance_m, speed)
+        # From the same prediction arrival_time() returns, not a second one.
+        # The tiles were timed at constant speed while the grant confirmed an
+        # acceleration-aware arrival, so a vehicle starting from rest 50 m out
+        # reserved tiles 30 ticks (1.5 s) before it could reach them: the
+        # reservation expired ahead of the arrival the same request confirmed.
+        arrival_tick = int(
+            self.arrival_time(state, sim_time, distance_m, speed)
+            / self._planner.tick_duration
+        )
         entry_tile = self._grid.tile_id(0, 0)
         exit_tile = self._grid.tile_id(self._grid.rows - 1, self._grid.cols - 1)
         return self._planner.plan(state, arrival_tick, entry_tile, exit_tile)

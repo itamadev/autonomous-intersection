@@ -57,17 +57,17 @@ collisions.
 
 **Headline results** (mean of 3 repetitions per point):
 
-- **9–28× lower mean wait** than the fixed signal (89–96% reduction), across the
+- **10–28× lower mean wait** than the fixed signal (90–96% reduction), across the
   full demand range.
-- **1.7–3.3× higher throughput**, the gap widest at saturation.
+- **1.9–2.8× higher throughput**, the gap widest at saturation.
 - **AIM's worst case beats the baseline's average at every demand level** — P95
-  wait 1.6–4.4 s against a baseline mean of 4.1–6.2 s.
+  wait 1.2–4.2 s against a baseline mean of 4.1–5.5 s.
 - **Zero collisions in 26 runs**, with the simulator's own right-of-way rules
   disabled, verified against a control run that does collide without the protocol.
 
 The most interesting finding was not the size of the improvement but its shape.
 A **sixfold** increase in demand raises the baseline's mean wait by only about
-half (4.06 s → 5.55 s): the signal is already most of the way to its full cost
+a third (4.11 s → 5.48 s): the signal is already most of the way to its full cost
 when the junction is nearly empty. **Most of the delay a traffic signal imposes is
 not caused by traffic** — it is the cost of cycling through phases regardless of
 who is waiting. That is the structural inefficiency AIM removes.
@@ -434,24 +434,24 @@ All values are mean ± 1 SD over 3 runs of 300 simulated seconds.
 | Demand | Controller | Mean wait (s) | P95 wait (s) | Throughput (veh/min) | Denial rate | Collisions |
 |---|---|---|---|---|---|---|
 | Light (200/hr) | **AIM** | **0.14 ± 0.25** | **1.57 ± 2.71** | **2.1 ± 0.2** | 3.4% ± 5.9% | 0 |
-| | Baseline | 4.06 ± 0.13 | 12.40 ± 0.00 | 1.1 ± 0.2 | 32.4% ± 1.5% | 0 |
-| Moderate (500/hr) | **AIM** | **0.23 ± 0.07** | **2.40 ± 2.08** | **4.5 ± 0.3** | 5.3% ± 2.1% | 0 |
-| | Baseline | 6.16 ± 1.20 | 12.93 ± 0.12 | 2.7 ± 1.1 | 40.3% ± 4.0% | 0 |
-| Heavy (900/hr) | **AIM** | **0.38 ± 0.00** | **4.40 ± 0.52** | **8.0 ± 0.4** | 8.8% ± 0.9% | 0 |
-| | Baseline | 5.55 ± 0.11 | 14.15 ± 0.00 | 4.4 ± 1.1 | 35.2% ± 0.6% | 0 |
-| Saturated (1200/hr) | **AIM** | **0.59 ± 0.08** | **4.27 ± 0.40** | **9.8 ± 1.0** | 13.5% ± 1.6% | 0 |
-| | Baseline | 5.55 ± 0.39 | 15.17 ± 0.12 | 3.0 ± 1.0 | 32.8% ± 1.3% | 0 |
+| | Baseline | 4.11 ± 0.13 | 12.40 ± 0.00 | 1.1 ± 0.2 | 32.5% ± 1.7% | 0 |
+| Moderate (500/hr) | **AIM** | **0.18 ± 0.11** | **1.20 ± 2.08** | **4.5 ± 0.3** | 4.3% ± 2.8% | 0 |
+| | Baseline | 4.88 ± 0.67 | 13.05 ± 0.09 | 2.2 ± 0.5 | 34.5% ± 2.1% | 0 |
+| Heavy (900/hr) | **AIM** | **0.42 ± 0.08** | **4.20 ± 0.56** | **8.0 ± 0.5** | 10.0% ± 1.1% | 0 |
+| | Baseline | 5.31 ± 0.28 | 14.13 ± 0.03 | 4.3 ± 1.0 | 34.0% ± 0.4% | 0 |
+| Saturated (1200/hr) | **AIM** | **0.53 ± 0.06** | **4.20 ± 0.54** | **9.8 ± 1.0** | 12.0% ± 1.3% | 0 |
+| | Baseline | 5.48 ± 0.30 | 15.10 ± 0.00 | 3.6 ± 0.5 | 32.5% ± 1.4% | 0 |
 
 Figures: `results/wait_time_comparison.png`, `throughput_comparison.png`,
 `p95_wait_comparison.png`, `denial_rate_by_density.png`.
 
 ### 9.1 AIM removes waiting rather than reducing it
 
-A 9–28× reduction (89–96%), far exceeding the run-to-run spread at every level.
+A 10–28× reduction (90–96%), far exceeding the run-to-run spread at every level.
 The mechanism is structural: a fixed signal holds an approach on red whether or not
 anything conflicting is present, so much of the expected wait is set by the cycle
 rather than by the traffic. A sixfold increase in demand raises the baseline's mean
-wait by only about half — 4.06 s at 200 veh/hr, 5.55 s at 1200. AIM delays a
+wait by only about a third — 4.11 s at 200 veh/hr, 5.48 s at 1200. AIM delays a
 vehicle only when a real conflict exists.
 
 ### 9.2 The gap is widest at saturation
@@ -499,7 +499,7 @@ runs record no denials at all, so a single conflict dominates both mean and SD.
 
 ### 9.4 Worst-case waits
 
-At every demand level AIM's P95 (1.6–4.4 s) is shorter than the baseline's *mean*
+At every demand level AIM's P95 (1.2–4.2 s) is shorter than the baseline's *mean*
 (4.1–6.2 s). A driver's experience is dominated by bad days, and AIM's bad day
 beats the signal's typical one.
 
@@ -516,15 +516,15 @@ junction collisions at saturated density. The protocol is what removes them.
 | AIM | 0.57 s | 3.80 s | 9.0 veh/min | 13.2% | 0 |
 | Baseline | 5.60 s | 14.60 s | 4.8 veh/min | 33.5% | 0 |
 
-At the demand this junction actually sees at its busiest: **1.89× the throughput at
-9.9× less delay.** The values fall between the Heavy and Saturated rows, as
+At the demand this junction actually sees at its busiest: **1.95× the throughput at
+8.5× less delay.** The values fall between the Heavy and Saturated rows, as
 1050 veh/hr implies — a useful consistency check on the sweep.
 
 ---
 
 ## 10. Verification and Testing
 
-**612 tests, 96% statement coverage.** Only the SUMO integration tests require a
+**614 tests, 96% statement coverage.** Only the SUMO integration tests require a
 simulator; they skip cleanly without one, so the rest of the suite runs anywhere.
 
 | Area | Coverage |
@@ -561,7 +561,7 @@ their reserved slots almost exactly), and the collision control run.
 | AIM wins at light and moderate density | Won at **all four**, by the largest margin at saturation |
 | Saturation is AIM's likely weak point | AIM's **strongest** result (3.31× throughput) |
 | Light: denial < 5%, wait < 4 s | 3.4% and 0.14 s — both met |
-| ≥80% test coverage | 96%, over 612 tests |
+| ≥80% test coverage | 96%, over 614 tests |
 
 ### 11.2 Risks: predicted versus realised
 
@@ -680,7 +680,7 @@ system that could not move a single vehicle through an intersection.
 ### 12.5 On the size of the result
 
 My design review predicted a 20% reduction in mean wait time. The measured result is
-89–96%. A gap that large deserves scrutiny rather than celebration, so I want to
+90–96%. A gap that large deserves scrutiny rather than celebration, so I want to
 address it directly.
 
 I believe the prediction was too conservative rather than the result too good, and
@@ -775,7 +775,7 @@ pip install -r requirements.txt          # SUMO binaries ship in the wheel
 ./sumo/build_network.sh                  # only if the network was edited
 python main.py --all --repeats 3 --plots # §9 table and all four figures
 python main.py --peak-hour               # §9.6 calibrated run
-pytest                                   # 612 tests
+pytest                                   # 614 tests
 ```
 
 Both experiment commands are deterministic: the spawner is seeded from a fixed

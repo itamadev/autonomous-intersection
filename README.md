@@ -22,7 +22,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 python main.py --all --repeats 3 --plots   # the full study (~3 min)
-pytest                                     # 612 tests
+pytest                                     # 614 tests
 ```
 
 Run commands from the repository root: paths in `config/simulation_config.yaml` are
@@ -136,21 +136,21 @@ minutes each, 3 repetitions per point. Mean ± 1 SD; full analysis in
 
 | Density | AIM wait | Baseline wait | AIM veh/min | Baseline veh/min | AIM denials |
 |---|---|---|---|---|---|
-| Light (200/hr) | 0.14 ± 0.25s | 4.06 ± 0.13s | 2.1 ± 0.2 | 1.1 ± 0.2 | 3.4% |
-| Moderate (500/hr) | 0.23 ± 0.07s | 6.16 ± 1.20s | 4.5 ± 0.3 | 2.7 ± 1.1 | 5.3% |
-| Heavy (900/hr) | 0.38 ± 0.00s | 5.55 ± 0.11s | 8.0 ± 0.4 | 4.4 ± 1.1 | 8.8% |
-| Saturated (1200/hr) | 0.59 ± 0.08s | 5.55 ± 0.39s | 9.8 ± 1.0 | 3.0 ± 1.0 | 13.5% |
+| Light (200/hr) | 0.14 ± 0.25s | 4.11 ± 0.13s | 2.1 ± 0.2 | 1.1 ± 0.2 | 3.4% |
+| Moderate (500/hr) | 0.18 ± 0.11s | 4.88 ± 0.67s | 4.5 ± 0.3 | 2.2 ± 0.5 | 4.3% |
+| Heavy (900/hr) | 0.42 ± 0.08s | 5.31 ± 0.28s | 8.0 ± 0.5 | 4.3 ± 1.0 | 10.0% |
+| Saturated (1200/hr) | 0.53 ± 0.06s | 5.48 ± 0.30s | 9.8 ± 1.0 | 3.6 ± 0.5 | 12.0% |
 
-At the junction's real observed peak (17:00, 1050 veh/hr) AIM moved **1.89× the
-vehicles at 9.9× less delay**.
+At the junction's real observed peak (17:00, 1050 veh/hr) AIM moved **1.95× the
+vehicles at 8.5× less delay**.
 
 Three findings stand out:
 
-- **AIM removes waiting rather than reducing it** — 9–28× lower mean wait, and at
+- **AIM removes waiting rather than reducing it** — 10–28× lower mean wait, and at
   every demand level its *worst case* is shorter than the baseline's *average*. A
   fixed signal stops vehicles whether or not anything conflicting is present, so a
   sixfold rise in demand raises its mean wait by only about half.
-- **The gap is widest at saturation** — 3.3× throughput. Past its capacity the
+- **The gap is widest at saturation** — 2.8× throughput. Past its capacity the
   signal does not plateau but degrades, as queues block the junction.
 - **Zero collisions in 26 runs.** This is meaningful because AIM runs with SUMO's
   own right-of-way rules switched off; a control run with the same setup and no
@@ -185,7 +185,7 @@ autonomous-intersection-manager/
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
 ├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
-├── tests/                       # 612 tests, 96% coverage
+├── tests/                       # 614 tests, 96% coverage
 ├── main.py
 └── requirements.txt
 ```

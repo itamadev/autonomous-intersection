@@ -497,6 +497,7 @@ class ScenarioRunner:
             controller=self._controller,
             network=self._network,
             late_arrival_threshold_s=self._late_arrival_threshold_s,
+            driver=self._driver,
         )
         agent.set_cancel_observer(self._collector.notify_cancel)
         self._agents[vehicle_id] = agent
@@ -522,11 +523,25 @@ class ScenarioRunner:
           4. Post-clearance:       if route advanced, count the clearance and let
                                      the driver settle the vehicle onto its next leg
         """
-        for vehicle_id, agent in list(self._agents.items()):
+        states = {}
+        for vehicle_id in list(self._agents):
             try:
-                state = self._wsp.get(vehicle_id)
+                states[vehicle_id] = self._wsp.get(vehicle_id)
             except KeyError:
                 continue  # vehicle spawned this tick, not yet in cache
+
+        # Every vehicle that has entered a junction is marked committed before
+        # any request is judged. The loop below asks one agent for a reservation
+        # before a later agent has ticked, so a vehicle that entered the
+        # junction this tick was not yet committed when an emergency request was
+        # evaluated against its tiles — it could be granted away, and the
+        # crossing vehicle, already inside, is exempt from yielding. Two
+        # vehicles in one space, from iteration order alone.
+        for vehicle_id, state in states.items():
+            self._agents[vehicle_id].note_junction_entry(state)
+
+        for vehicle_id, state in states.items():
+            agent = self._agents[vehicle_id]
 
             # Capture pre-tick route position for clearance detection
             route = self._network.get_route(vehicle_id)

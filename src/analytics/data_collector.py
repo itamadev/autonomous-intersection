@@ -61,8 +61,16 @@ class DataCollector:
         self.cancellations.append(cancel)
 
     def notify_collisions(self, count: int) -> None:
-        """Add the vehicles involved in a collision during one step."""
-        self.collisions += count
+        """
+        Record how many vehicles are colliding on this step.
+
+        The simulator reports a gauge — how many are in collision right now —
+        not an event count. Summing it counted one collision once per step it
+        persisted, so a single crash that took half a second to resolve was
+        reported as ten. The peak is the honest reading from a gauge: the most
+        vehicles ever in collision at one moment.
+        """
+        self.collisions = max(self.collisions, count)
 
     def notify_throughput(self, intersection_id: str, sim_time: float, vpm: float) -> None:
         self.throughput_snapshots.append(ThroughputSnapshot(
