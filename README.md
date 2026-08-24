@@ -43,31 +43,86 @@ python main.py --all --duration 60      # shorter scenarios
 
 Results are written to `results/` as CSV, plus PNG figures with `--plots`.
 
-To watch the protocol work, at one junction, with no simulator process:
-
-```bash
-python scripts/visualize.py                        # INT_01, moderate demand
-python scripts/visualize.py --intersection INT_03  # any junction in the ring
-python scripts/visualize.py --density heavy --speed 0.5
-```
-
-`TAB` and `[` `]` move between junctions while it runs, and `1`–`4` jump straight
-to one; `SPACE` pauses and the arrow keys change speed.
-
-The window shows the junction being managed and, in the panel, where it sits in
-the network — read from the `network:` section of `config/simulation_config.yaml`,
-so editing it changes what you see, and without assuming the junctions sit on a
-square. `sumo/network.net.xml` drives live SUMO runs and is a separate copy of
-the same layout; if the two disagree the visualiser says so on startup and names
-the junctions, since `./sumo/build_network.sh` is what puts them back in step. Every grant on screen comes from the same `IntersectionManager` the study
-uses; demand is scaled up so the junction stays busy to watch, so nothing
-measured comes from here.
+There are two windows you can watch it in — see
+[Watching it run](#watching-it-run) below.
 
 To rebuild the road network after editing the node or edge definitions:
 
 ```bash
 ./sumo/build_network.sh
 ```
+
+---
+
+## Watching it run
+
+Two different windows, showing two different things. The distinction matters:
+only one of them is the experiment.
+
+| | `python main.py --gui` | `python scripts/visualize.py` |
+|---|---|---|
+| **What it is** | The real run, in SUMO's own viewer | A schematic of the protocol |
+| **Vehicles** | SUMO's car-following model | Simplified constant-speed motion |
+| **Network** | The full 4-junction ring | One junction, filling the window |
+| **Demand** | Exactly what the config says | Scaled up 10x so it stays busy |
+| **Reservations** | Not drawn — SUMO has no idea they exist | Every tile, coloured by owner |
+| **Feeds the results?** | **Yes** — this is what is measured | **No** — nothing reported comes from it |
+
+Both drive the same `IntersectionManager` and the same scheduling policy. What
+differs is everything around it.
+
+**Use the SUMO GUI to check the system is really working.** Vehicles crossing an
+unsignalled junction, in traffic, without colliding — the claim the study makes.
+
+```bash
+python main.py --gui --density light      # start light; heavy is hard to follow
+python main.py --gui --duration 60        # a short run
+```
+
+Press **Play** in the toolbar to begin stepping, and drag the **delay** slider up
+if vehicles move too fast to watch. The junctions have no traffic lights and
+SUMO's own right-of-way checks are switched off, so nothing but the reservation
+protocol is keeping vehicles apart. That is deliberate, and it is why a collision
+here would be a real finding rather than a rendering glitch.
+
+**Use the visualiser to see *why* it works.** The reservation grid is invisible
+in SUMO; here it is the whole point. Each tile is coloured by the vehicle holding
+it, and every request is answered on screen as it happens.
+
+```bash
+python scripts/visualize.py                        # INT_01, moderate demand
+python scripts/visualize.py --intersection INT_03  # any junction in the ring
+python scripts/visualize.py --density heavy --speed 0.5   # slow motion
+```
+
+| Key | Does |
+|---|---|
+| `TAB`, `]`, `.` | Next junction |
+| `[`, `,` | Previous junction |
+| `1`–`4` | Jump straight to a junction |
+| `SPACE` | Pause / resume |
+| `UP` / `DOWN` (or `+` / `-`) | Faster / slower, clamped to 0.5x–8x |
+| `R` | Restart this junction |
+| `Q` / `ESC` | Quit |
+
+The panel shows which junction you are watching and where it sits in the
+network. That layout comes from the `network:` section of
+`config/simulation_config.yaml`, so editing the section changes what you see, and
+the junctions need not sit on a square.
+
+**One caveat worth knowing.** `sumo/network.net.xml` is a second copy of that
+same layout — it is what live SUMO runs use, and what the SUMO GUI draws. Nothing
+keeps the two in step automatically. If they disagree the visualiser says so on
+startup and names the junctions:
+
+```
+[visualize] The config and the SUMO network disagree about the layout.
+[visualize]   INT_04: config (0.0, 300.0), network.net.xml (0.0, 100.0)
+```
+
+Run `./sumo/build_network.sh` after editing junction coordinates to bring the
+SUMO network back in line. A test (`test_the_shipped_config_and_sumo_network_agree`)
+fails while they differ, so this cannot go unnoticed.
 
 ---
 
