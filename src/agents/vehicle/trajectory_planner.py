@@ -42,6 +42,11 @@ _DEFAULT_ARRIVAL_TOLERANCE_S = 0.5
 # spanning tens of thousands of ticks.
 _MAX_TILE_OCCUPANCY_S = 5.0
 
+# Speed assumed when planning for a vehicle reported as stationary. Dividing by
+# its actual speed would be a division by zero, and a stopped vehicle still has
+# to be given a crossing it can be released into.
+_DEFAULT_PLANNING_SPEED_MS = 8.0
+
 
 class TrajectoryPlanner:
     """
@@ -214,6 +219,11 @@ class TrajectoryPlanner:
         Used for SimMock runs, where there is no road network to trace. Live
         SUMO runs use plan_from_path() instead.
 
+        The path is a straight line rather than the real curve, but each tile is
+        held for as long as the vehicle is inside it, exactly as plan_from_path
+        does. That is what the reservation protocol depends on; approximating
+        the geometry is fine, approximating the occupancy is not.
+
         Args:
             state:                   Current vehicle state (for speed/dimensions)
             arrival_timestep:        Tick at which the vehicle reaches the intersection
@@ -221,9 +231,29 @@ class TrajectoryPlanner:
             intersection_exit_tile:  Last tile_id the vehicle will occupy
         """
         tiles = self._estimate_tiles(intersection_entry_tile, intersection_exit_tile)
+        speed = state.speed if state.speed > 0 else _DEFAULT_PLANNING_SPEED_MS
+
+        # Ticks a tile is held: how long the vehicle is inside it, plus the
+        # length of its body clearing it — the same quantity plan_from_path
+        # derives from the sampled path.
+        #
+        # Booking a single tick per tile made the reservation exclusive in name
+        # only. A vehicle occupies a tile for several ticks, so two could hold
+        # the same one a tick apart and cross together, and conflict detection
+        # never fired: a mock run produced no denial at any demand, measured up
+        # to fifty times the saturated rate.
+        crossing = self._grid.tile_size_m / speed
+        body = min(_DEFAULT_VEHICLE_LENGTH_M / speed, _MAX_TILE_OCCUPANCY_S)
+        dwell = max(1, int(round((crossing + body) / self._tick_duration)))
+        ticks_between_tiles = max(1, int(round(crossing / self._tick_duration)))
+
         trajectory = []
         for i, tile_id in enumerate(tiles):
-            trajectory.append(TileTimePair(tile_id=tile_id, timestep=arrival_timestep + i))
+            entry = arrival_timestep + i * ticks_between_tiles
+            trajectory.extend(
+                TileTimePair(tile_id=tile_id, timestep=entry + offset)
+                for offset in range(dwell + 1)
+            )
         return trajectory
 
     def _estimate_tiles(self, entry: int, exit_: int) -> List[int]:

@@ -660,3 +660,85 @@ class TestARunModeIsRequired:
 
     def test_a_run_mode_with_modifiers_is_accepted(self):
         validate_arguments(self._args(density="light", gui=True, duration=60))
+
+
+class TestMockRunsCanRefuseARequest:
+    """
+    The mock planner reserved one tick per tile while a vehicle occupies one for
+    several, so two vehicles could hold the same tile a tick apart and cross
+    together. Conflict detection never fired: a mock run produced no denial at
+    any demand, measured up to fifty times the saturated rate.
+
+    Nothing reported depended on it — the study runs on live SUMO, which uses
+    plan_from_path and always reserved the full occupancy. But --mock is the
+    documented CI path, and a mechanism that cannot fire there is a mechanism CI
+    cannot protect.
+    """
+
+    @staticmethod
+    def _mock_run(rate_multiplier: float):
+        sim = SimMock()
+        sim.connect()
+        base = dict(zip(TrafficDensity, (200 / 3600, 500 / 3600, 900 / 3600, 1200 / 3600)))
+        runner = ScenarioRunner(
+            sim=sim,
+            network=IntersectionNetworkFactory.build(policy_factory=FIFOPolicy),
+            world_state_provider=WorldStateProvider(sim),
+            tick_rate=20,
+            scenario_duration_s=120,
+            rng_seed=42,
+            density_spawn_rates={d: r * rate_multiplier for d, r in base.items()},
+        )
+        return runner.run_scenario(TrafficDensity.SATURATED, "FIFO")
+
+    def test_heavy_contention_produces_denials(self, capsys):
+        metrics = self._mock_run(20)
+        capsys.readouterr()
+        assert metrics.total_denials > 0, (
+            "the mock refused nobody under 20x saturated demand — conflict "
+            "detection is inert, not merely unexercised"
+        )
+
+    def test_denials_rise_with_demand(self, capsys):
+        light, heavy = self._mock_run(5), self._mock_run(50)
+        capsys.readouterr()
+        assert heavy.total_denials > light.total_denials
+
+    def test_the_shipped_densities_are_unaffected(self, capsys):
+        """
+        At the documented rates contention is genuinely low, so this changes
+        nothing a user sees — which is why it was invisible.
+        """
+        metrics = self._mock_run(1)
+        capsys.readouterr()
+        assert metrics.total_grants > 0
+
+
+class TestBothPlannersReserveOccupancy:
+    """
+    plan_from_path (live SUMO) and plan (mock) approximate different things —
+    a traced path against a straight line — but both must hold a tile for as
+    long as the vehicle is in it. Approximating the geometry is fine;
+    approximating the occupancy makes the reservation meaningless.
+    """
+
+    @staticmethod
+    def _ticks_per_tile(pairs):
+        from collections import Counter
+        per_tile = Counter(p.tile_id for p in pairs)
+        return min(per_tile.values())
+
+    def test_the_mock_planner_holds_a_tile_for_more_than_one_tick(self):
+        grid = TileGrid(10, 10, tile_size_m=2.2)
+        planner = TrajectoryPlanner(grid, 0.05)
+        state = VehicleState("v", 0, 0, 0, speed=8.0, heading=90.0)
+        traj = planner.plan(state, 100, grid.tile_id(5, 0), grid.tile_id(5, 9))
+        assert self._ticks_per_tile(traj) > 1
+
+    def test_the_live_planner_does_too(self):
+        grid = TileGrid(10, 10, tile_size_m=2.2)
+        planner = TrajectoryPlanner(grid, 0.05)
+        traj = planner.plan_from_path(
+            [(-11.0, 0.0), (11.0, 0.0)], 0.0, 0.0, arrival_time=5.0, speed=8.0
+        )
+        assert self._ticks_per_tile(traj) > 1
