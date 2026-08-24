@@ -6,8 +6,7 @@ Vehicles negotiate passage through intersections via a tile-grid scheduling prot
 replacing conventional traffic signals entirely.
 
 > The project was originally scoped around CARLA; [docs/PROJECT_REPORT.md](docs/PROJECT_REPORT.md)
-> §2.4 gives the rationale for switching to SUMO. `docs/SPEAKER_NOTES.md` is left as a
-> historical record of the CARLA-era design review.
+> §2.4 gives the rationale for switching to SUMO.
 
 ---
 
