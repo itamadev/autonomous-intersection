@@ -198,6 +198,11 @@ def print_gui_welcome(config: SimulationConfig) -> None:
         "switched off: every vehicle you see crossing has been granted the tiles",
         "it occupies by an IntersectionManager. Nothing else is keeping them",
         "apart, which is why a collision here would be a real result.",
+        "",
+        "This window is the run being measured. For a schematic view of the",
+        "protocol itself - the tile grid, and each request as it is answered -",
+        "run scripts/visualize.py. That one is a demonstration with its own",
+        "simplified motion, so no reported figure comes from it.",
     ]
     inner = max(len(text) for text in lines) + 4
     print()

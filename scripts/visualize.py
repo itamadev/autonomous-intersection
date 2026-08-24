@@ -51,7 +51,11 @@ from src.network.topology_loader import make_topology_loader
 # ---------------------------------------------------------------------------
 # Layout & rendering constants
 # ---------------------------------------------------------------------------
-WIN_W, WIN_H         = 1100, 720
+# The side panel grew a network map, and its last section is the controls
+# legend. Height is chosen so that legend fits: once it ran past the bottom
+# edge, the keys it documents became undiscoverable, which is indistinguishable
+# from their not working. TestThePanelFitsInTheWindow holds this honest.
+WIN_W, WIN_H         = 1100, 830
 SIM_W                = 720          # left panel width
 STATS_X              = SIM_W + 12   # stats panel x origin
 STATS_W              = WIN_W - SIM_W - 24
@@ -101,6 +105,26 @@ DEFAULT_INTERSECTION = "INT_01"
 # program can reach a speed the other route would refuse.
 MIN_SPEED, MAX_SPEED = 0.5, 8.0
 SPEED_STEP = 0.5
+
+# Key bindings, named once and shared by the handler, the on-screen legend and
+# the tests. The number row and the keypad both select a junction: a viewer who
+# presses "2" does not care which "2" the keyboard sent.
+K_QUIT           = pygame.K_q
+K_ESCAPE         = pygame.K_ESCAPE
+K_PAUSE          = pygame.K_SPACE
+K_RESET          = pygame.K_r
+K_NEXT_JUNCTION  = (pygame.K_TAB, pygame.K_RIGHTBRACKET, pygame.K_PERIOD)
+K_PREV_JUNCTION  = (pygame.K_LEFTBRACKET, pygame.K_COMMA)
+K_FASTER         = (pygame.K_UP, pygame.K_PLUS, pygame.K_EQUALS)
+K_SLOWER         = (pygame.K_DOWN, pygame.K_MINUS)
+NUMBER_KEYS      = (
+    pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4,
+    pygame.K_5, pygame.K_6, pygame.K_7, pygame.K_8, pygame.K_9,
+)
+KEYPAD_NUMBERS   = (
+    pygame.K_KP1, pygame.K_KP2, pygame.K_KP3, pygame.K_KP4, pygame.K_KP5,
+    pygame.K_KP6, pygame.K_KP7, pygame.K_KP8, pygame.K_KP9,
+)
 
 # Arrivals per tick, from vehicles per hour.
 DENSITY_RATES: Dict[str, float] = {
@@ -806,7 +830,10 @@ class Renderer:
                 s.blit(surf, (bx, by - surf.get_height() // 2))
 
     # ------------------------------------------------------------------
-    def _draw_stats(self, sim: IntersectionSim, speed: float, paused: bool) -> None:
+    def _draw_stats(self, sim: IntersectionSim, speed: float, paused: bool) -> int:
+        """Draw the side panel. Returns the y it finished at, so a test can
+        assert the whole panel fits inside the window — the controls legend is
+        last, and once it ran off the bottom nobody could discover the keys."""
         s  = self.screen
         sx = STATS_X
         y  = 20
@@ -846,9 +873,9 @@ class Renderer:
             f"({sim.node.world_x:.0f}, {sim.node.world_y:.0f}) m",
             C_MAP_ACTIVE, indent=8,
         )
+        # Adjacent junctions are not listed: the map draws the links, and the
+        # panel has no room to say twice what it already shows.
         y = self._draw_minimap(sim, sx, y)
-        neighbours = ", ".join(sorted(sim.topology.neighbours(sim.intersection_id)))
-        line(f"Adjacent: {neighbours}", C_TEXT_MUTED, font=self.font_sm, indent=8)
         hrule()
 
         # Protocol counters
@@ -960,7 +987,9 @@ class Renderer:
 
         # Controls — compact two-column layout
         line("Controls", C_TEXT_MUTED, font=self.font_sm)
-        ctrl = [("SPC", "pause"), ("R", "reset"), ("↑↓", "speed"),
+        # ASCII only: the panel's monospace font has no arrow glyphs, and a
+        # missing glyph renders as an empty box, which reads as a broken key.
+        ctrl = [("SPC", "pause"), ("R", "reset"), ("UP/DN", "speed"),
                 ("TAB", "next junction"), ("1-4", "pick junction"), ("Q", "quit")]
         col_w2 = (STATS_W - 8) // 2
         for i in range(0, len(ctrl), 2):
@@ -972,6 +1001,8 @@ class Renderer:
                 lbl = self.font_sm.render(f"{key} {desc}", True, C_TEXT_MUTED)
                 s.blit(lbl, (ox, y))
             y += self.font_sm.get_height() + 3
+
+        return y
 
     # ------------------------------------------------------------------
     def _draw_minimap(self, sim: IntersectionSim, sx: int, y: int) -> int:
@@ -991,7 +1022,7 @@ class Renderer:
         if not nodes:
             return y
 
-        box = pygame.Rect(sx + 8, y + 2, STATS_W - 16, 96)
+        box = pygame.Rect(sx + 8, y + 2, STATS_W - 16, 78)
         pygame.draw.rect(self.screen, C_PANEL, box, border_radius=4)
 
         xs = [n.world_x for n in nodes]
@@ -1072,6 +1103,85 @@ def next_intersection(current: str, known: List[str], step: int = 1) -> str:
     if current not in ordered:
         return ordered[0]
     return ordered[(ordered.index(current) + step) % len(ordered)]
+
+
+@dataclass
+class ViewState:
+    """
+    Everything a keypress can change. Passed to handle_key so the event
+    handling is a function of its inputs rather than a block of rebinding
+    buried in an infinite loop — which is the only way it can be tested at all.
+    """
+    sim: "IntersectionSim"
+    speed: float
+    paused: bool
+    density: str
+    quit: bool = False
+
+
+def handle_key(key: int, view: ViewState) -> ViewState:
+    """
+    Apply one keypress. Returns the state to carry into the next frame.
+
+    The junction keys rebuild the simulation on the junction they select and
+    hand it the topology already loaded. Re-reading the network here would
+    re-parse network.net.xml inside the event loop, which stalls the window for
+    as long as the parse takes, on every press.
+    """
+    junctions = sorted(view.sim.topology.nodes)
+
+    if key in (K_QUIT, K_ESCAPE):
+        view.quit = True
+    elif key == K_PAUSE:
+        view.paused = not view.paused
+    elif key == K_RESET:
+        view.sim = _sim_on(view, view.sim.intersection_id)
+    elif key in K_NEXT_JUNCTION:
+        view.sim = _sim_on(
+            view, next_intersection(view.sim.intersection_id, junctions)
+        )
+    elif key in K_PREV_JUNCTION:
+        view.sim = _sim_on(
+            view, next_intersection(view.sim.intersection_id, junctions, step=-1)
+        )
+    elif key in NUMBER_KEYS or key in KEYPAD_NUMBERS:
+        index = (
+            NUMBER_KEYS.index(key) if key in NUMBER_KEYS
+            else KEYPAD_NUMBERS.index(key)
+        )
+        if index < len(junctions):
+            view.sim = _sim_on(view, junctions[index])
+    elif key in K_FASTER:
+        view.speed = clamp_speed(view.speed + SPEED_STEP)
+    elif key in K_SLOWER:
+        view.speed = clamp_speed(view.speed - SPEED_STEP)
+    return view
+
+
+def pump_events(view: ViewState) -> ViewState:
+    """
+    Drain pygame's event queue into the view state.
+
+    Separated from the frame loop so a test can post a real KEYDOWN and check
+    it arrives. Testing handle_key alone proves the bindings are right and
+    proves nothing about whether a keypress ever reaches them, which is the
+    half that a user actually notices.
+    """
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            view.quit = True
+        elif event.type == pygame.KEYDOWN:
+            view = handle_key(event.key, view)
+    return view
+
+
+def _sim_on(view: ViewState, intersection_id: str) -> "IntersectionSim":
+    """Restart the simulation on a junction, reusing the loaded network."""
+    return IntersectionSim(
+        density=view.density,
+        intersection_id=intersection_id,
+        topology=view.sim.topology,
+    )
 
 
 def clamp_speed(speed: float) -> float:
@@ -1156,44 +1266,15 @@ def main() -> None:
     step_budget = 0.0
     fps      = 60
 
+    view = ViewState(sim=sim, speed=args.speed, paused=False, density=args.density)
+
     while True:
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                pygame.quit(); sys.exit()
-            elif event.type == pygame.KEYDOWN:
-                if event.key in (pygame.K_q, pygame.K_ESCAPE):
-                    pygame.quit(); sys.exit()
-                elif event.key == pygame.K_SPACE:
-                    paused = not paused
-                elif event.key == pygame.K_r:
-                    sim = IntersectionSim(
-                        density=args.density, intersection_id=sim.intersection_id
-                    )
-                elif event.key in (pygame.K_TAB, pygame.K_RIGHTBRACKET):
-                    sim = IntersectionSim(
-                        density=args.density,
-                        intersection_id=next_intersection(
-                            sim.intersection_id, list(sim.topology.nodes)
-                        ),
-                    )
-                elif event.key == pygame.K_LEFTBRACKET:
-                    sim = IntersectionSim(
-                        density=args.density,
-                        intersection_id=next_intersection(
-                            sim.intersection_id, list(sim.topology.nodes), step=-1
-                        ),
-                    )
-                elif pygame.K_1 <= event.key <= pygame.K_9:
-                    chosen = sorted(sim.topology.nodes)
-                    index = event.key - pygame.K_1
-                    if index < len(chosen):
-                        sim = IntersectionSim(
-                            density=args.density, intersection_id=chosen[index]
-                        )
-                elif event.key == pygame.K_UP:
-                    speed = clamp_speed(speed + SPEED_STEP)
-                elif event.key == pygame.K_DOWN:
-                    speed = clamp_speed(speed - SPEED_STEP)
+        view = pump_events(view)
+        if view.quit:
+            pygame.quit()
+            sys.exit()
+
+        sim, speed, paused = view.sim, view.speed, view.paused
 
         if not paused:
             steps, step_budget = steps_this_frame(step_budget, speed)

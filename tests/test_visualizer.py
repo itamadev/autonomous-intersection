@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import pathlib
 import sys
 
 import pytest
@@ -316,22 +317,92 @@ class TestTheViewRendersForEveryJunction:
 class TestSwitchingJunctions:
     """
     The junction could only be chosen at startup, so seeing another one meant
-    quitting and relaunching. TAB, [ ] and the number keys move between them
-    live; this covers the ordering the event loop uses.
+    quitting and relaunching.
+
+    These drive visualize.handle_key, the function the event loop calls. An
+    earlier version of this class only tested next_intersection() — the helper,
+    not the handler — so nothing here covered whether a keypress reached it.
     """
 
     IDS = ["INT_01", "INT_02", "INT_03", "INT_04"]
 
-    def test_it_advances_in_a_stable_order(self):
-        current, seen = "INT_01", []
-        for _ in range(4):
-            current = visualize.next_intersection(current, self.IDS)
-            seen.append(current)
-        assert seen == ["INT_02", "INT_03", "INT_04", "INT_01"]
+    @pytest.fixture
+    def view(self, capsys):
+        sim = visualize.IntersectionSim(density="light")
+        capsys.readouterr()
+        return visualize.ViewState(
+            sim=sim, speed=1.0, paused=False, density="light"
+        )
 
-    def test_it_wraps_around_in_both_directions(self):
-        assert visualize.next_intersection("INT_04", self.IDS) == "INT_01"
-        assert visualize.next_intersection("INT_01", self.IDS, step=-1) == "INT_04"
+    def test_tab_moves_to_the_next_junction(self, view):
+        import pygame
+        assert visualize.handle_key(pygame.K_TAB, view).sim.intersection_id == "INT_02"
+
+    def test_tab_keeps_going_round(self, view):
+        import pygame
+        for expected in ("INT_02", "INT_03", "INT_04", "INT_01"):
+            view = visualize.handle_key(pygame.K_TAB, view)
+            assert view.sim.intersection_id == expected
+
+    def test_brackets_step_both_ways(self, view):
+        import pygame
+        view = visualize.handle_key(pygame.K_RIGHTBRACKET, view)
+        assert view.sim.intersection_id == "INT_02"
+        view = visualize.handle_key(pygame.K_LEFTBRACKET, view)
+        assert view.sim.intersection_id == "INT_01"
+
+    @pytest.mark.parametrize("digit,expected", [
+        (1, "INT_01"), (2, "INT_02"), (3, "INT_03"), (4, "INT_04"),
+    ])
+    def test_the_number_row_picks_a_junction(self, view, digit, expected):
+        import pygame
+        key = getattr(pygame, f"K_{digit}")
+        assert visualize.handle_key(key, view).sim.intersection_id == expected
+
+    @pytest.mark.parametrize("digit,expected", [(2, "INT_02"), (4, "INT_04")])
+    def test_the_keypad_works_too(self, view, digit, expected):
+        """A viewer pressing 2 does not care which 2 the keyboard sent."""
+        import pygame
+        key = getattr(pygame, f"K_KP{digit}")
+        assert visualize.handle_key(key, view).sim.intersection_id == expected
+
+    def test_a_number_with_no_junction_behind_it_is_ignored(self, view):
+        import pygame
+        assert visualize.handle_key(pygame.K_9, view).sim.intersection_id == "INT_01"
+
+    def test_switching_reuses_the_loaded_network(self, view):
+        """
+        Re-reading it here re-parses network.net.xml inside the event loop,
+        which stalls the window on every press and reprints any mismatch
+        warning each time.
+        """
+        import pygame
+        before = view.sim.topology
+        assert visualize.handle_key(pygame.K_TAB, view).sim.topology is before
+
+    def test_switching_restarts_the_scenario(self, view):
+        import pygame
+        for _ in range(50):
+            view.sim.step()
+        assert visualize.handle_key(pygame.K_TAB, view).sim.tick == 0
+
+    def test_the_other_keys_still_work(self, view):
+        import pygame
+        assert visualize.handle_key(pygame.K_SPACE, view).paused is True
+        assert visualize.handle_key(pygame.K_UP, view).speed == 1.5
+        assert visualize.handle_key(pygame.K_DOWN, view).speed == 1.0
+        assert visualize.handle_key(pygame.K_q, view).quit is True
+
+    def test_reset_stays_on_the_current_junction(self, view):
+        import pygame
+        view = visualize.handle_key(pygame.K_3, view)
+        assert visualize.handle_key(pygame.K_r, view).sim.intersection_id == "INT_03"
+
+    def test_an_unbound_key_changes_nothing(self, view):
+        import pygame
+        before = (view.sim.intersection_id, view.speed, view.paused)
+        after = visualize.handle_key(pygame.K_z, view)
+        assert (after.sim.intersection_id, after.speed, after.paused) == before
 
     def test_the_order_does_not_depend_on_the_topology_dict(self):
         """The cycle must match the mini-map labels, which are sorted."""
@@ -342,16 +413,54 @@ class TestSwitchingJunctions:
         """The key must keep working rather than raising inside the event loop."""
         assert visualize.next_intersection("GONE", self.IDS) == "INT_01"
 
-    def test_switching_carries_the_topology_rather_than_rereading_it(self):
-        """
-        Re-reading the network on every keypress would hit the disk mid-loop.
-        Passing it through also keeps the map stable while the user cycles.
-        """
-        first = visualize.IntersectionSim(density="light")
-        second = visualize.IntersectionSim(
-            density="light", intersection_id="INT_02", topology=first.topology
+
+class TestThePanelFitsInTheWindow:
+    """
+    The side panel draws top to bottom and ends with the controls legend. When
+    the network map was added, the panel grew 132px past the bottom edge and
+    took that legend with it — so the keys it documents became undiscoverable,
+    which from the outside is indistinguishable from their not working.
+
+    Nothing else would have caught this: every other test renders without
+    looking, and the frame draws perfectly happily off the edge of the surface.
+    """
+
+    @pytest.fixture(scope="class")
+    def drawer(self):
+        import pygame
+        pygame.init()
+        screen = pygame.display.set_mode((visualize.WIN_W, visualize.WIN_H))
+        return visualize.Renderer(
+            screen,
+            pygame.font.SysFont("monospace", 11),
+            pygame.font.SysFont("monospace", 13, bold=True),
+            pygame.font.SysFont("monospace", 16, bold=True),
         )
-        assert second.topology is first.topology
+
+    @pytest.mark.parametrize(
+        "density", ["light", "moderate", "heavy", "saturated"]
+    )
+    def test_the_whole_panel_is_on_screen(self, drawer, density, capsys):
+        """Busier traffic means more state rows, so the tallest case is checked."""
+        sim = visualize.IntersectionSim(density=density)
+        capsys.readouterr()
+        for _ in range(2500):
+            sim.step()
+
+        bottom = drawer._draw_stats(sim, 1.0, False)
+        assert bottom <= visualize.WIN_H, (
+            f"the panel runs {bottom - visualize.WIN_H}px past the window bottom; "
+            f"the controls legend is drawn last and would be cut off"
+        )
+
+    def test_the_controls_legend_is_ascii(self):
+        """
+        A glyph the panel font lacks renders as an empty box, which reads as a
+        broken key rather than a missing character.
+        """
+        source = pathlib.Path(visualize.__file__).read_text()
+        legend = source[source.index("ctrl = ["):source.index("col_w2 = ")]
+        assert legend.isascii()
 
 
 class TestTheNetworkComesFromTheRealSource:
@@ -486,3 +595,60 @@ class TestTheNetworkComesFromTheRealSource:
             density="light", intersection_id="INT_03", topology=topology
         )
         drawer.draw(sim, 1.0, False)          # must not raise
+
+
+class TestAKeypressReachesTheHandler:
+    """
+    handle_key proves the bindings are right and proves nothing about whether a
+    keypress ever arrives. That is the half a user notices, so these post real
+    events through pygame's own queue.
+    """
+
+    @pytest.fixture
+    def view(self, capsys):
+        import pygame
+        pygame.init()
+        pygame.display.set_mode((visualize.WIN_W, visualize.WIN_H))
+        pygame.event.clear()
+        sim = visualize.IntersectionSim(density="light")
+        capsys.readouterr()
+        return visualize.ViewState(
+            sim=sim, speed=1.0, paused=False, density="light"
+        )
+
+    @staticmethod
+    def _press(key):
+        import pygame
+        pygame.event.post(
+            pygame.event.Event(
+                pygame.KEYDOWN, key=key, mod=0, unicode="", scancode=0
+            )
+        )
+
+    def test_a_posted_tab_switches_the_junction(self, view):
+        import pygame
+        self._press(pygame.K_TAB)
+        assert visualize.pump_events(view).sim.intersection_id == "INT_02"
+
+    def test_a_posted_number_selects_a_junction(self, view):
+        import pygame
+        self._press(pygame.K_3)
+        assert visualize.pump_events(view).sim.intersection_id == "INT_03"
+
+    def test_several_presses_in_one_frame_all_land(self, view):
+        """The queue is drained per frame, not one event per frame."""
+        import pygame
+        self._press(pygame.K_TAB)
+        self._press(pygame.K_TAB)
+        assert visualize.pump_events(view).sim.intersection_id == "INT_03"
+
+    def test_a_quit_event_sets_the_flag(self, view):
+        import pygame
+        pygame.event.post(pygame.event.Event(pygame.QUIT))
+        assert visualize.pump_events(view).quit is True
+
+    def test_an_empty_queue_changes_nothing(self, view):
+        import pygame
+        pygame.event.clear()
+        before = view.sim.intersection_id
+        assert visualize.pump_events(view).sim.intersection_id == before

@@ -23,7 +23,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 python main.py --all --repeats 3 --plots   # the full study (~3 min)
-pytest                                     # 543 tests
+pytest                                     # 565 tests
 ```
 
 Run commands from the repository root: paths in `config/simulation_config.yaml` are
@@ -128,7 +128,7 @@ autonomous-intersection-manager/
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
 ├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
-├── tests/                       # 543 tests, 96% coverage
+├── tests/                       # 565 tests, 96% coverage
 ├── main.py
 └── requirements.txt
 ```
