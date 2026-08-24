@@ -224,6 +224,8 @@ results/
 # Internal development plan — working notes, not part of the deliverable
 docs/PLAN.md
 
-# Design-review speaker notes — a script for a talk that has been given, and
-# describes the CARLA-era design the project no longer uses. Kept locally.
+# Design-review talk — the deck and its speaker notes. A talk that has been
+# given, describing the CARLA-era design the project no longer uses. Kept
+# locally; not part of the deliverable.
 docs/SPEAKER_NOTES.md
+design_review.pptx
