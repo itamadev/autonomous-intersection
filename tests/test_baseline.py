@@ -12,12 +12,13 @@ from src.state.tile_time_pair import TileTimePair
 from src.protocol import ReservationRequest
 
 
-def _make_request(vehicle_id: str = "v1", bearing: float = 90.0) -> ReservationRequest:
+def _make_request(vehicle_id: str = "v1", bearing: float = 90.0,
+                  arrival_time: float = 10.0) -> ReservationRequest:
     return ReservationRequest(
         vehicle_id=vehicle_id,
         length=4.5,
         width=2.0,
-        arrival_time=10.0,
+        arrival_time=arrival_time,
         speed=8.0,
         trajectory=[TileTimePair(tile_id=1, timestep=10)],
         approach_bearing=bearing,
@@ -98,15 +99,45 @@ class TestPhasePartitioning:
 
 
 class TestWebsterSignalPhases:
-    def test_green_phase_returns_grant(self):
+    def test_green_on_arrival_returns_grant(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
-        req = _make_request("v_green", bearing=EAST)
         vehicle_phase = b.phase_for_bearing(EAST)
-        # Place sim_time so that phase_index == vehicle_phase
         green_time = vehicle_phase * b.green_duration + 0.1
+        req = _make_request("v_green", bearing=EAST, arrival_time=green_time)
         result = b.handle_request(req, current_time=green_time)
         assert isinstance(result, ReservationGrant)
         assert result.vehicle_id == "v_green"
+
+    def test_the_signal_is_read_on_arrival_not_on_request(self):
+        """
+        A driver 50 m back who sees green does not get to cross on it. Judging
+        the request instead granted vehicles that would reach the line after
+        their green had ended; they missed the slot, cancelled, and waited
+        another full cycle, so queues grew for the whole run.
+        """
+        b = WebsterBaseline(spawn_rate=200 / 3600)
+        vehicle_phase = b.phase_for_bearing(EAST)
+        green_now = vehicle_phase * b.green_duration + 0.1
+        arrives_in_red = green_now + b.green_duration + 0.1
+
+        req = _make_request("v", bearing=EAST, arrival_time=arrives_in_red)
+        assert isinstance(b.handle_request(req, current_time=green_now),
+                          ReservationDeny)
+
+    def test_a_retry_is_timed_to_arrive_in_green(self):
+        b = WebsterBaseline(spawn_rate=200 / 3600)
+        vehicle_phase = b.phase_for_bearing(EAST)
+        red_arrival = ((vehicle_phase + 1) % 4) * b.green_duration + 0.1
+
+        req = _make_request("v", bearing=EAST, arrival_time=red_arrival)
+        deny = b.handle_request(req, current_time=0.0)
+        assert isinstance(deny, ReservationDeny)
+
+        # Asking again after waiting that long, the arrival lands in green.
+        waited = deny.earliest_retry_time
+        again = _make_request("v", bearing=EAST, arrival_time=red_arrival + waited)
+        assert isinstance(b.handle_request(again, current_time=waited),
+                          ReservationGrant)
 
     def test_red_phase_returns_deny(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
@@ -130,9 +161,9 @@ class TestWebsterSignalPhases:
 
     def test_grant_speed_profile_matches_request_speed(self):
         b = WebsterBaseline(spawn_rate=200 / 3600)
-        req = _make_request("v_green", bearing=EAST)
         vehicle_phase = b.phase_for_bearing(EAST)
         green_time = vehicle_phase * b.green_duration + 0.1
+        req = _make_request("v_green", bearing=EAST, arrival_time=green_time)
         result = b.handle_request(req, current_time=green_time)
         assert isinstance(result, ReservationGrant)
         assert all(s == req.speed for s in result.speed_profile)

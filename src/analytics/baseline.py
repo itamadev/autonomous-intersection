@@ -77,34 +77,45 @@ class WebsterBaseline:
 
         Current phase is derived from (current_time mod cycle_length).
 
-        Green → ReservationGrant at requested speed.
-        Red  → ReservationDeny with retry_time = end of current red phase.
+        The signal is read at the time the vehicle will *reach* the line, not
+        at the time it asks. A driver 50 m back who sees green does not get to
+        cross on it; what matters is the aspect when they arrive. Judging the
+        request instead meant a vehicle granted at the start of its green
+        arrived after that green had ended, missed its slot, cancelled and
+        waited another full cycle. Queues then grew for the whole run instead of
+        discharging — mean delay doubled every time the run was doubled, at a
+        demand Webster's own formula puts comfortably under capacity.
+
+        Green on arrival → ReservationGrant at requested speed.
+        Red on arrival   → ReservationDeny, timed so the retry arrives in green.
         """
-        phase_time = current_time % self._cycle_length
-        phase_index = int(phase_time / self._green_duration) % self._NUM_PHASES
-
         vehicle_phase = self.phase_for_bearing(request.approach_bearing)
-        is_green = (phase_index == vehicle_phase)
+        arrival = max(request.arrival_time, current_time)
 
-        if is_green:
+        if self._phase_at(arrival) == vehicle_phase:
             speed_profile = [request.speed] * max(1, len(request.trajectory))
             return ReservationGrant(
                 vehicle_id=request.vehicle_id,
                 request_id=request.request_id,
-                confirmed_arrival_time=request.arrival_time,
+                # The permission lasts until the green ends, not until the
+                # predicted arrival. A signal does not withdraw right of way
+                # from a driver held up in the queue ahead — the queue
+                # discharges together, and anyone still short of the line when
+                # the light changes waits for the next cycle. Timing it to the
+                # predicted arrival made every delayed vehicle cancel and
+                # re-request, and those cancellations were what kept the queue
+                # from ever clearing.
+                confirmed_arrival_time=self._green_ends_after(arrival, vehicle_phase),
                 speed_profile=speed_profile,
                 reserved_tiles=request.trajectory,
                 intersection_id="SIGNAL",
             )
 
-        # Compute time until this vehicle's green phase
-        phases_until_green = (vehicle_phase - phase_index) % self._NUM_PHASES
-        time_in_phase = phase_time - phase_index * self._green_duration
-        time_until_green = (
-            (self._green_duration - time_in_phase)
-            + (phases_until_green - 1) * self._green_duration
-        )
-        retry_time = current_time + max(time_until_green, 0.1)
+        # Hold the vehicle until arriving would land inside its green. The
+        # delay is applied to the retry rather than to the arrival, because the
+        # vehicle re-plans its own arrival when it asks again.
+        wait = self._time_until_green(arrival, vehicle_phase)
+        retry_time = current_time + max(wait, 0.1)
 
         return ReservationDeny(
             vehicle_id=request.vehicle_id,
@@ -113,6 +124,23 @@ class WebsterBaseline:
             earliest_retry_time=retry_time,
             intersection_id="SIGNAL",
         )
+
+    def _phase_at(self, sim_time: float) -> int:
+        """Which phase is green at this moment."""
+        phase_time = sim_time % self._cycle_length
+        return int(phase_time / self._green_duration) % self._NUM_PHASES
+
+    def _green_ends_after(self, sim_time: float, phase: int) -> float:
+        """Absolute time at which the green covering sim_time ends."""
+        cycle_start = sim_time - (sim_time % self._cycle_length)
+        return cycle_start + (phase + 1) * self._green_duration
+
+    def _time_until_green(self, from_time: float, phase: int) -> float:
+        """Seconds from from_time until `phase` next turns green."""
+        phase_time = from_time % self._cycle_length
+        green_starts_at = phase * self._green_duration
+        wait = green_starts_at - phase_time
+        return wait if wait >= 0 else wait + self._cycle_length
 
     def phase_for_bearing(self, bearing_degrees: float) -> int:
         """
