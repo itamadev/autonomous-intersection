@@ -312,7 +312,7 @@ Unchanged. All four message types (`ReservationRequest`, `ReservationGrant`, `Re
 
 ### 3.5 Agent Layer — Intersection
 
-Unchanged. `IntersectionManager`, `ConflictDetector`, `FIFOPolicy`, `ISchedulingPolicy` have no simulator dependency and required no modifications.
+Unchanged. `IntersectionManager`, `ConflictDetector`, `FIFOPolicy`, `PriorityPolicy` and `ISchedulingPolicy` have no simulator dependency and required no modifications.
 
 ---
 
@@ -335,13 +335,17 @@ from (§5.5) — this is what makes the protocol enforcing rather than advisory.
 def _hold_at_stop_line(self, state: VehicleState) -> None:
     if state.is_in_junction:
         return
-    ahead = self._sim.next_junction(self.vehicle_id)
-    if ahead is None:
+    distance_m = self._distance_to_junction_ahead(state)
+    if distance_m is None:
         self._sim.release_speed_control(self.vehicle_id)
         return
-    _, distance_m = ahead
     self._controller.brake_for_stop_line(self.vehicle_id, distance_m=distance_m)
 ```
+
+The distance comes from the same `ISimulationDriver` the request path measures
+against, not from the simulator directly. Asking two different sources let the
+stop-line rule and the reservation disagree about whether a junction was even
+ahead.
 
 #### `_follow_grant()` — execute speed profile
 Indexes into the granted `speed_profile` list by elapsed ticks since `confirmed_arrival_time`. Calls `adapter.set_speed()` each tick.
@@ -413,7 +417,7 @@ Adding a third backend means adding an implementation here and changing nothing 
 Unchanged. No simulator dependency.
 
 #### `SumoNetworkLoader`
-New class implementing the `NetworkTopologyLoader` strategy for SUMO networks. Uses `sumolib` to parse `.net.xml`:
+New class implementing the `ITopologyLoader` strategy for SUMO networks. Uses `sumolib` to parse `.net.xml`:
 
 ```python
 import sumolib
@@ -436,7 +440,11 @@ class SumoNetworkLoader:
         return topology
 ```
 
-`make_topology_loader()` updated to accept `source="sumo"` in addition to `"mock"` and `"carla"`.
+`make_topology_loader(net_file=..., network_config=...)` picks the loader from
+whether a SUMO network file was supplied: a live run passes one and gets
+`SumoNetworkLoader`, a mock run passes none and gets `MockTopologyLoader`. The
+presence of the file, rather than a platform name, is the signal — which keeps
+mock runs available on a machine that has SUMO installed.
 
 ---
 
@@ -472,7 +480,8 @@ Identical to the CARLA design. The protocol is simulator-agnostic.
 VehicleAgent                IntersectionManager           ReservationTable
      │                              │                            │
      │── detect junction via ──────>│                            │
-     │   next_junction() distance  │                            │
+     │   driver distance_to_       │                            │
+     │   intersection()            │                            │
      │                              │                            │
      │── ReservationRequest ───────>│                            │
      │   (trajectory, speed,        │── find_conflict() ────────>│
@@ -588,6 +597,13 @@ A trajectory is planned from a predicted arrival and a constant traversal speed,
 
 **Chosen:** each tile is held for ±0.5s around its predicted occupancy, matching `VehicleAgent`'s late-arrival threshold. A vehicle that drifts further than that cancels and re-requests rather than relying on the padding.
 
+Both planners do this. `plan_from_path()` derives the window from the traced
+path; `plan()`, the straight-line approximation used for mock runs, derives it
+from the time to cross a tile plus the time for the body to clear it. The two
+may approximate the geometry differently, but not the occupancy: a tile booked
+for a single instant leaves the table exclusive in name only, and conflict
+detection then never fires at all.
+
 **Rationale:** without it two vehicles whose *actual* occupancies overlap can both be granted, because their *predicted* ones did not — a silent conflict that surfaces only as a collision.
 
 **Trade-off:** reservations are more conservative, so the denial rate rises. That is the correct direction to err for a safety claim, and measured throughput went up rather than down, because vehicles no longer lose their slots to drift.
@@ -602,7 +618,42 @@ A trajectory is planned from a predicted arrival and a constant traversal speed,
 
 ---
 
-### 5.5 Baseline Implementation Strategy
+### 5.8 Pre-emption, and the Vehicle That Cannot Yield
+
+`PriorityPolicy` lets emergency traffic take tiles already reserved by ordinary
+traffic. Two rules make that safe, and both were arrived at by finding the ways
+it is not.
+
+**The policy names who is displaced; it does not displace them.** `evaluate()`
+is handed the table to read, not to rewrite. It returns a grant carrying
+`preempted_vehicle_ids`, and `IntersectionManager` performs the release through
+`ReservationTable.reserve_displacing()`, which frees the displaced vehicles and
+reserves for the requester under one lock — all or nothing. Releasing first and
+reserving second as two steps meant a failed reservation left the displaced
+vehicles holding nothing while the requester was denied.
+
+**A vehicle that has entered the junction is never displaced.** It cannot stop,
+so taking its tiles puts two vehicles in one space — the exact hazard the
+feature must not create. `mark_committed()` records the moment a vehicle enters,
+and the policy refuses to displace anyone on that list at any priority.
+
+The subtlety is entirely in *when* commitment is recorded, and three separate
+windows had to be closed:
+
+| Window | Why it opened |
+|---|---|
+| Status vs. position | Commitment was noted from the `CLEARING` handler, but both drivers set `CLEARING` *after* the agent ticks — so a vehicle physically inside was still `GRANTED`, and displaceable, for a tick |
+| Across agents in a tick | `ScenarioRunner` judges one agent's request before a later agent has ticked, so commitment is now recorded for every vehicle before any request is evaluated |
+| The driver's own move | `MockDriver` puts a vehicle into the junction from inside that same loop, after the pre-pass — so commitment is re-checked once the driver has moved it |
+
+In each case the failure looks identical from the outside: an emergency vehicle
+is granted tiles belonging to a vehicle already crossing, and `on_preempted()`
+correctly exempts that vehicle from stopping, so it keeps going on space it no
+longer owns. The rule is only worth as much as the instant it is applied.
+
+---
+
+### 5.9 Baseline Implementation Strategy
 
 **Chosen:** `WebsterBaseline` replaces `FIFOPolicy` in the `IntersectionManager` dependency injection. No SUMO traffic light API involved.
 
@@ -649,9 +700,11 @@ The interface abstraction between agent code and the simulator is a key architec
 | Principle | Implementation |
 |---|---|
 | **Single Responsibility** | `SumoAdapter` only translates TraCI calls. `SumoNetworkLoader` only loads topology from `.net.xml`. `ConflictDetector` only detects conflicts. `DataCollector` only records events. |
-| **Open/Closed** | `IntersectionManager` accepts any `ISchedulingPolicy`. `make_topology_loader()` accepts any source type (`"mock"`, `"sumo"`, `"carla"`) without modifying existing loaders. |
-| **Liskov Substitution** | `SumoAdapter` and `SimMock` are fully substitutable implementations of `ISimInterface`. `SumoNetworkLoader` and `MockTopologyLoader` are substitutable topology sources. `FIFOPolicy` and `WebsterBaseline` are both valid `ISchedulingPolicy` implementations. |
-| **Interface Segregation** | `ISimInterface` covers only what agents need (8 methods). Agents do not depend on the full TraCI API surface. `ISchedulingPolicy` has a single method. |
+| **Open/Closed** | `IntersectionManager` accepts any `ISchedulingPolicy`. `make_topology_loader()` selects a loader from whether a SUMO network file was given, so a new topology source is a new `ITopologyLoader` and nothing else changes. |
+| **Liskov Substitution** | `SumoAdapter` and `SimMock` are fully substitutable implementations of `ISimInterface`. `SumoNetworkLoader` and `MockTopologyLoader` are substitutable topology sources. `FIFOPolicy`, `PriorityPolicy` and `WebsterBaseline` are all valid `ISchedulingPolicy` implementations — with no emergency traffic present, `PriorityPolicy` makes every decision `FIFOPolicy` would. |
+| **Interface Segregation** | `ISimInterface` covers only what agents need (14 methods). Agents do not depend on the full TraCI API surface. `ISchedulingPolicy` has one abstract method, `evaluate()`; `reset()`,
+`forget()` and `mark_committed()` are optional hooks with no-op defaults, so a
+policy that never displaces anyone implements none of them. |
 | **Dependency Inversion** | `VehicleAgent` depends on `ISimInterface`, not `SumoAdapter`. `IntersectionManager` depends on `ISchedulingPolicy`, not `FIFOPolicy`. `ScenarioRunner` depends on `ISimInterface` — works identically with mock and live adapters. |
 
 ---
@@ -663,7 +716,7 @@ The interface abstraction between agent code and the simulator is a key architec
 | **Late vehicle arrival** | `_check_late_arrival()` compares `sim_time` vs `confirmed_arrival_time` each tick | If delta > 0.5s: send `ReservationCancel`, call `setSpeed(-1)` (return to SUMO model), reset to `IDLE` |
 | **Vehicle reaches its destination** | `SumoDriver.vanished_vehicle_ids()`, from `traci.simulation.getArrivedIDList()` | Deregistered and its tiles released. SUMO removes such vehicles itself, so no clearance event will ever arrive — without this they leak into the agent registry and hold tiles for the rest of the run |
 | **Vehicle never inserted** | Absent from the state cache; SUMO defers insertion while its lane is occupied | Skipped each tick until it appears. Subscriptions and commands are deferred to the step SUMO reports it as departed, since a vehicle that is not on the network cannot be addressed |
-| **Ungranted vehicle nearing a junction** | `next_junction()` distance, checked every tick while IDLE or DENIED | Held to a speed it can still stop from, reaching zero at the stop line (§5.5) |
+| **Ungranted vehicle nearing a junction** | `ISimulationDriver.distance_to_intersection()`, the same measure the request path uses, checked every tick while IDLE or DENIED | Held to a speed it can still stop from, reaching zero at the stop line (§5.5) |
 | **Double reservation race** | `ReservationTable.reserve()` re-checks conflicts inside the lock after policy `evaluate()` | Synthetic `DENY` with `reason=CONFLICT` returned; vehicle brakes and retries |
 | **Tile expiry** | `manager.tick()` each tick, keyed off the simulation clock rather than the loop counter | `release_expired()` purges reservations older than now. Using the loop counter would stop expiring anything from the second scenario of a run onward, once the clock and the counter diverge |
 | **Protocol state lost on refresh** | — | `WorldStateProvider` carries reservation status across a refresh. The live adapter rebuilds state objects from TraCI every tick; copying only observations would silently reset every vehicle to IDLE, so each would re-request a reservation it already held and be denied by its own grant |
@@ -682,10 +735,13 @@ All KPIs are evaluated per traffic density level and compared against the fixed-
 | **Throughput** | Vehicles clearing a managed intersection per minute | veh/min | > baseline at light and moderate density |
 | **Denial rate** | Denials / (grants + denials) | % | < 15% at moderate, < 40% at heavy |
 | **Cancellation rate** | Cancellations / total requests | % | < 5% |
-| **Collisions** | Vehicles involved in a collision, from the simulator's own detector | count | 0 |
+| **Collisions** | Most vehicles simultaneously in collision, from the simulator's own detector | peak count | 0 |
 
 Collisions are read from SUMO via `traci.simulation.getCollidingVehiclesNumber()` rather
-than inferred from the `ReservationTable`. Checking the table would only confirm that
+than inferred from the `ReservationTable`. That call reports a gauge — how many
+vehicles are in collision at this instant — so the run keeps the peak rather than
+a sum. Adding it up each tick counted one crash once per step it persisted, which
+inflates a single event into a dozen. Checking the table would only confirm that
 the protocol is self-consistent; the claim under test is that vehicles do not actually
 hit each other, and only the simulator can answer that.
 
