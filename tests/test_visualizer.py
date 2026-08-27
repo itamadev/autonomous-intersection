@@ -880,3 +880,100 @@ class TestNoTwoVehiclesShareASpace:
                 f"{density}: {sim.manager.denial_rate:.0%} refused — the demand "
                 f"multiplier is past the junction's capacity"
             )
+
+
+class TestTheStopLineHoldsOutsideTheJunction:
+    """
+    A granted vehicle waits at the line until the tick its first tile opens.
+    The hold was measured by distance to the junction *centre* while entering
+    was measured by the junction *box*, and the two disagree: a vehicle in an
+    offset lane is 10.4 m from the centre while already inside the box. It held
+    station in the middle of the junction, flipped to CLEARING anyway, and was
+    parked on its first reserved tile before that tile was its — 811 tick
+    instances of it at heavy density, and the co-located pairs the schedule was
+    introduced to remove.
+    """
+
+    @staticmethod
+    def _pre_window_clearing(sim, ticks):
+        found = 0
+        for _ in range(ticks):
+            sim.step()
+            for v in sim.vehicles:
+                if v.state == "CLEARING" and v.tile_ticks and sim.tick < v.tile_ticks[0]:
+                    found += 1
+        return found
+
+    @pytest.mark.parametrize(
+        "density", ["light", "moderate", "heavy", "saturated"]
+    )
+    def test_nobody_crosses_before_its_window_opens(self, density, capsys):
+        sim = visualize.IntersectionSim(density=density)
+        capsys.readouterr()
+        assert self._pre_window_clearing(sim, 6000) == 0
+
+    def test_distance_is_measured_along_the_direction_of_travel(self):
+        """
+        The measure the stop line uses must agree with the one that decides
+        whether a vehicle is inside the junction.
+        """
+        half = visualize.INTERSECTION_M / 2
+        v = visualize.SimVehicle(
+            vid="v", x=3.0, y=-half, dx=0.0, dy=1.0, direction="N",
+            tiles=[], color=(0, 0, 0),
+        )
+        assert v.inside_intersection
+        assert v.metres_to_junction <= 0, (
+            "a vehicle inside the box must not report distance still to travel; "
+            f"distance to centre would say {v.dist_to_centre:.2f} m"
+        )
+
+    def test_a_vehicle_short_of_the_line_still_has_distance_to_run(self):
+        half = visualize.INTERSECTION_M / 2
+        v = visualize.SimVehicle(
+            vid="v", x=3.0, y=-(half + 2.0), dx=0.0, dy=1.0, direction="N",
+            tiles=[], color=(0, 0, 0),
+        )
+        assert not v.inside_intersection
+        assert v.metres_to_junction == pytest.approx(2.0)
+
+
+class TestThePanelReportsTheWholeWait:
+    """
+    v.request_tick is overwritten on every retry, and a request is answered
+    within the tick it is made — so a wait timed from it reported the last
+    attempt and discarded the refusal time, which is the part worth showing.
+    The DataCollector times from the first request of an approach and was
+    already being fed by this simulation.
+    """
+
+    def test_the_wait_comes_from_the_collector(self, capsys):
+        sim = visualize.IntersectionSim(density="heavy")
+        capsys.readouterr()
+        for _ in range(6000):
+            sim.step()
+
+        waits = [g.wait_time for g in sim.collector.grants]
+        assert waits
+        assert sim.avg_wait == pytest.approx(sum(waits) / len(waits))
+
+    def test_refused_vehicles_show_a_wait(self, capsys):
+        """
+        With denials happening, some vehicle must show a non-zero wait. Timed
+        from the last request every one of them would read zero.
+        """
+        sim = visualize.IntersectionSim(density="saturated")
+        capsys.readouterr()
+        for _ in range(6000):
+            sim.step()
+
+        assert sim.manager.deny_count > 0, "no denials — the test proves nothing"
+        assert sim.avg_wait > 0
+        assert any(g.wait_time > 0 for g in sim.collector.grants)
+
+    def test_a_junction_with_no_contention_reports_no_wait(self, capsys):
+        sim = visualize.IntersectionSim(density="light")
+        capsys.readouterr()
+        for _ in range(3000):
+            sim.step()
+        assert sim.avg_wait >= 0

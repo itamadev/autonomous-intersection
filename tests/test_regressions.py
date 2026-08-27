@@ -742,3 +742,88 @@ class TestBothPlannersReserveOccupancy:
             [(-11.0, 0.0), (11.0, 0.0)], 0.0, 0.0, arrival_time=5.0, speed=8.0
         )
         assert self._ticks_per_tile(traj) > 1
+
+
+class TestCommitmentSurvivesTheDriverMovingTheVehicle:
+    """
+    The runner records commitment for every vehicle before it judges any
+    request. That is not sufficient on its own: the driver moves a granted
+    vehicle into the junction from inside the same loop, and agents after it
+    have not requested yet. For the rest of that tick the vehicle was inside the
+    junction and not committed, so an emergency request took its tiles — and
+    on_preempted then exempts it, because it is already crossing.
+
+    Reproduced before the fix at raised demand: vehicles displaced mid-crossing
+    with _was_in_junction still False.
+    """
+
+    @staticmethod
+    def _run(rate_multiplier, seed, watcher):
+        sim = SimMock()
+        sim.connect()
+        base = dict(zip(TrafficDensity, (200 / 3600, 500 / 3600, 900 / 3600, 1200 / 3600)))
+        runner = ScenarioRunner(
+            sim=sim,
+            network=IntersectionNetworkFactory.build(policy_factory=PriorityPolicy),
+            world_state_provider=WorldStateProvider(sim),
+            tick_rate=20,
+            scenario_duration_s=60,
+            rng_seed=seed,
+            emergency_share=0.3,
+            density_spawn_rates={d: r * rate_multiplier for d, r in base.items()},
+        )
+        original = VehicleAgent.on_preempted
+
+        def watched(self, state):
+            watcher(self, state)
+            return original(self, state)
+
+        VehicleAgent.on_preempted = watched
+        try:
+            runner.run_scenario(TrafficDensity.SATURATED, "FIFO")
+        finally:
+            VehicleAgent.on_preempted = original
+
+    @pytest.mark.parametrize("rate_multiplier", [20, 30])
+    def test_nobody_is_displaced_while_crossing(self, rate_multiplier, capsys):
+        offences = []
+
+        def watch(agent, state):
+            if state.is_in_junction:
+                offences.append(agent.vehicle_id)
+
+        self._run(rate_multiplier, 42, watch)
+        capsys.readouterr()
+        assert offences == [], (
+            f"{len(offences)} vehicles were displaced while inside the junction"
+        )
+
+    def test_a_vehicle_in_the_junction_is_committed_immediately(self):
+        """
+        The unit-level guarantee: the moment a driver reports a vehicle inside a
+        junction, the manager must already know it cannot yield.
+        """
+        sim = SimMock()
+        sim.connect()
+        network = IntersectionNetworkFactory.build(policy_factory=PriorityPolicy)
+        network.register_vehicle_route("car", -50.0, 0.0, 150.0, 0.0)
+        manager = network.get_manager("INT_01")
+        agent = VehicleAgent(
+            "car", sim,
+            TrajectoryPlanner(TileGrid(10, 10), 0.05),
+            SpeedController(sim),
+            network=network,
+        )
+        agent.set_target_manager(manager)
+        state = VehicleState(
+            "car", 0.0, 0.0, 0.0, speed=10.0, heading=90.0,
+            reservation_status=ReservationStatus.GRANTED,
+            road_id="INT_01_INT_02",
+        )
+        agent.note_junction_entry(state)
+        assert "car" not in manager._policy._committed
+
+        # What MockDriver.after_agent_tick does at the end of a tick.
+        state.road_id = ":INT_01_13_0"
+        agent.note_junction_entry(state)
+        assert "car" in manager._policy._committed

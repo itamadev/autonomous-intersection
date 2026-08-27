@@ -312,6 +312,21 @@ class SimVehicle:
         half = INTERSECTION_M / 2
         return abs(self.x) <= half and abs(self.y) <= half
 
+    @property
+    def metres_to_junction(self) -> float:
+        """
+        Distance still to travel before entering the junction box.
+
+        Measured along the direction of travel, because that is what
+        inside_intersection tests. Distance to the centre is not the same thing:
+        a vehicle in an offset lane sits 10.4 m from the centre while already
+        inside the box, so a stop line placed on that measure lets it hold
+        station in the middle of the junction.
+        """
+        half = INTERSECTION_M / 2
+        along = abs(self.y) if abs(self.dy) > abs(self.dx) else abs(self.x)
+        return along - half
+
     def world_to_screen(self) -> Tuple[int, int]:
         """Convert world (m) → screen pixels."""
         sx = GRID_OX + GRID_PX // 2 + int(self.x * PX_PER_M)
@@ -430,7 +445,6 @@ class IntersectionSim:
         self.reserved_tiles: Dict[int, Tuple[int,int,int]] = {}  # tile_id → color
         self._color_cycle = itertools.cycle(VEHICLE_PALETTE)
         self._spawn_accum = 0.0
-        self.total_wait = 0.0
         self.completed  = 0
         self.peak_vehicles  = 0
         self.peak_tile_occ  = 0
@@ -497,8 +511,6 @@ class IntersectionSim:
             if not v.done:
                 keep.append(v)
             elif v.state == "CLEARING" and v.request_tick:
-                wait = (self.tick - v.request_tick) * TICK_DURATION
-                self.total_wait += wait
                 self.completed += 1
                 self._spark_accum += 1
         self.vehicles = keep
@@ -566,11 +578,17 @@ class IntersectionSim:
             # tile, at different timesteps, and arrived at the same one.
             entry_tick = v.tile_ticks[0] if v.tile_ticks else self.tick
             early = self.tick < entry_tick
-            at_line = v.dist_to_centre <= half + 0.5
+            # One step is all it takes to cross the line, so the vehicle is held
+            # as soon as the next step would put it inside.
+            at_line = v.metres_to_junction <= VEHICLE_SPEED_MS * TICK_DURATION
             if not (early and at_line):
                 v.x += v.dx * VEHICLE_SPEED_MS * TICK_DURATION
                 v.y += v.dy * VEHICLE_SPEED_MS * TICK_DURATION
-            if v.inside_intersection:
+            # Crossing begins when the window opens, not merely when the vehicle
+            # is inside the box. Without the second test a vehicle held at the
+            # line flipped to CLEARING anyway and _place_on_schedule parked it on
+            # its first reserved tile before that tile was its.
+            if v.inside_intersection and self.tick >= entry_tick:
                 v.state = "CLEARING"
                 v.tile_index = 0
 
@@ -713,9 +731,20 @@ class IntersectionSim:
     # ------------------------------------------------------------------
     @property
     def avg_wait(self) -> float:
-        if self.completed == 0:
-            return 0.0
-        return self.total_wait / self.completed
+        """
+        Mean wait, measured by the project's own DataCollector.
+
+        The panel used to keep a second accumulator timed from v.request_tick,
+        which _send_request overwrites on every retry — so it measured from the
+        last attempt and threw away the refusal time, which is the part of the
+        wait worth showing. A request and its answer resolve within one tick, so
+        a vehicle refused five times reported the wait of its sixth request.
+
+        The collector times from the first request of an approach and is already
+        fed by this simulation, so there was never a reason to compute it twice.
+        """
+        waits = [g.wait_time for g in self.collector.grants]
+        return sum(waits) / len(waits) if waits else 0.0
 
     @property
     def denial_rate(self) -> float:

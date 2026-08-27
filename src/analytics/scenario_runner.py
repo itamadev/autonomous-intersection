@@ -556,6 +556,14 @@ class ScenarioRunner:
 
             self._driver.after_agent_tick(vehicle_id, state, iid_before)
 
+            # The driver may have just put this vehicle into the junction, and
+            # agents after it in this loop have not requested yet. Recording
+            # commitment only before the loop left it displaceable for the rest
+            # of the tick: an emergency request judged later took its tiles, and
+            # on_preempted exempts it because it is already inside. Idempotent,
+            # so re-checking here costs nothing when nothing changed.
+            agent.note_junction_entry(state)
+
             # Detect clearance: route advanced or completed after agent tick
             route_now = self._network.get_route(vehicle_id)
             if (
