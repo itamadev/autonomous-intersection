@@ -27,8 +27,18 @@ from src.config.config_error import ConfigError
 from src.config.simulation_config import SimulationConfig
 from src.state.traffic_volume_config import TrafficVolumeConfig
 
-AIM_POLICY = "FIFO"
 BASELINE_POLICY = "Webster"
+
+# How each scheduling policy is named in the CSVs and on the plots. Taken from
+# the configured policy rather than fixed: labelling a priority run "FIFO" files
+# every row and figure under a policy that did not produce them, which is the
+# silently-wrong run the config loader exists to prevent.
+_POLICY_LABELS = {"fifo": "FIFO", "priority": "Priority"}
+
+
+def aim_policy_label(config: SimulationConfig) -> str:
+    """Name for the policy under test, as it appears in results."""
+    return _POLICY_LABELS[config.scheduling_policy]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -58,6 +68,15 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Write KPI comparison plots to the output directory")
     parser.add_argument("--gui", action="store_true",
                         help="Launch sumo-gui instead of headless sumo")
+    parser.add_argument("--policy", choices=["fifo", "priority"],
+                        help="Scheduling policy under test, overriding the "
+                             "config. 'priority' lets emergency traffic "
+                             "pre-empt ordinary reservations")
+    parser.add_argument("--emergency-share", type=float, metavar="F",
+                        help="Fraction of vehicles spawned as emergency traffic, "
+                             "0.0 to 1.0. Only meaningful with --policy priority, "
+                             "which is the only policy that treats them "
+                             "differently")
     parser.add_argument("--config", default="config/simulation_config.yaml")
     parser.add_argument("--duration", type=int, default=None,
                         help="Override scenario duration, in simulated seconds")
@@ -76,13 +95,13 @@ def baseline_for(runner, density: TrafficDensity):
     return WebsterBaseline(runner.spawn_rate_for(density)).handle_request
 
 
-def run_density_grid(runner, exporter, args) -> None:
+def run_density_grid(runner, exporter, args, aim_policy: str) -> None:
     """The headline experiment: every density level, both controllers."""
     if args.repeats > 1:
         print(f"\n[main] Running AIM and baseline — 4 densities x {args.repeats} repeats …")
         for density in TrafficDensity:
             exporter.add_summaries([
-                runner.run_repeated(density, AIM_POLICY, repeats=args.repeats),
+                runner.run_repeated(density, aim_policy, repeats=args.repeats),
                 runner.run_repeated(
                     density, BASELINE_POLICY, repeats=args.repeats,
                     request_handler=baseline_for(runner, density),
@@ -93,7 +112,7 @@ def run_density_grid(runner, exporter, args) -> None:
         return
 
     print("\n[main] Running AIM — all 4 densities …")
-    exporter.add_results(runner.run_all(AIM_POLICY))
+    exporter.add_results(runner.run_all(aim_policy))
     runner.print_summary()
 
     print("\n[main] Running Webster baseline — all 4 densities …")
@@ -109,7 +128,7 @@ def run_density_grid(runner, exporter, args) -> None:
     ])
 
 
-def run_calibrated(runner, exporter, args, config) -> None:
+def run_calibrated(runner, exporter, args, config, aim_policy: str) -> None:
     """
     Replay a real hour's demand through both controllers.
 
@@ -127,7 +146,7 @@ def run_calibrated(runner, exporter, args, config) -> None:
     print(f"\n[main] Replaying {label} — {observed:.0f} veh/hr observed …")
 
     results = [
-        runner.run_calibrated_scenario(hour, AIM_POLICY, volumes),
+        runner.run_calibrated_scenario(hour, aim_policy, volumes),
         runner.run_calibrated_scenario(
             hour, BASELINE_POLICY, volumes,
             request_handler=WebsterBaseline(volumes.spawn_rate_at(hour)).handle_request,
@@ -179,6 +198,15 @@ def validate_arguments(args) -> None:
         problems.append(f"--duration must be at least 1 second, got {args.duration}")
     if args.hour is not None and not 0 <= args.hour <= 23:
         problems.append(f"--hour must be between 0 and 23, got {args.hour}")
+    if args.emergency_share is not None and not 0.0 <= args.emergency_share <= 1.0:
+        problems.append(
+            f"--emergency-share must be between 0 and 1, got {args.emergency_share}"
+        )
+    if args.emergency_share and args.policy == "fifo":
+        problems.append(
+            "--emergency-share has no effect with --policy fifo, which treats "
+            "every vehicle alike. Use --policy priority"
+        )
     if problems:
         raise ConfigError(problems)
 
@@ -229,6 +257,10 @@ def load_configuration(args) -> SimulationConfig:
         overrides["scenario_duration_s"] = args.duration
     if args.gui:
         overrides["sumo_gui"] = True
+    if args.policy is not None:
+        overrides["scheduling_policy"] = args.policy
+    if args.emergency_share is not None:
+        overrides["emergency_share"] = args.emergency_share
     return config.override(**overrides) if overrides else config
 
 
@@ -265,30 +297,31 @@ def main() -> None:
     print(f"[main] Tick rate: {runner.tick_rate} ticks/s, "
           f"duration: {runner.scenario_duration_s}s per scenario")
 
+    aim_policy = aim_policy_label(config)
     exporter = ResultsExporter()
 
     try:
         if args.peak_hour or args.hour is not None:
-            run_calibrated(runner, exporter, args, config)
+            run_calibrated(runner, exporter, args, config, aim_policy)
 
         elif args.density:
             density = TrafficDensity[args.density.upper()]
             print(f"\n[main] Running AIM — {density.name} density …")
             if args.repeats > 1:
-                summary = runner.run_repeated(density, AIM_POLICY, repeats=args.repeats)
+                summary = runner.run_repeated(density, aim_policy, repeats=args.repeats)
                 print(summary)
                 exporter.add_summaries([summary])
                 exporter.add_results(runner.results)
             else:
-                metrics = runner.run_scenario(density, AIM_POLICY)
+                metrics = runner.run_scenario(density, aim_policy)
                 print(metrics)
                 exporter.add_results([metrics])
-            runner.export_csv(f"{args.output_dir}/aim_results.csv", policy_name=AIM_POLICY)
+            runner.export_csv(f"{args.output_dir}/aim_results.csv", policy_name=aim_policy)
 
         elif args.all:
-            run_density_grid(runner, exporter, args)
+            run_density_grid(runner, exporter, args, aim_policy)
             runner.export_csv(f"{args.output_dir}/aim_results.csv",
-                              policy_name=AIM_POLICY)
+                              policy_name=aim_policy)
             runner.export_csv(f"{args.output_dir}/baseline_results.csv",
                               policy_name=BASELINE_POLICY)
 

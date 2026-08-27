@@ -130,8 +130,35 @@ class TestFollowGrant:
         assert sim.last_speed_command(VEHICLE) == 7.0    # 0.12s / 0.05s = index 2
 
     def test_holds_the_first_entry_before_the_slot_opens(self, agent, sim):
+        """
+        The vehicle drives at the profile's first speed, which is the speed the
+        arrival prediction assumed — it is not held back.
+
+        Holding it was tried: braking invalidates the prediction the grant came
+        from, so the vehicle misses the slot it is waiting for, cancels and
+        re-requests. Throughput at Heavy density halved. See
+        TestVehiclesCannotOutrunTheirOwnPlan for the property that makes the
+        missing early-arrival guard safe.
+        """
         agent.on_grant(make_grant(arrival=10.0, profile=[5.0, 6.0, 7.0]))
         agent.tick(make_state(ReservationStatus.GRANTED), sim_time=9.0)
+        assert sim.last_speed_command(VEHICLE) == 5.0
+
+    def test_the_profile_starts_once_the_vehicle_is_within_tolerance(self, agent, sim):
+        """
+        The guard uses the same tolerance as the late check, so the two are
+        symmetric: inside it the profile runs, outside it the vehicle waits.
+        """
+        agent.on_grant(make_grant(arrival=10.0, profile=[5.0, 6.0, 7.0]))
+        agent.tick(make_state(ReservationStatus.GRANTED), sim_time=9.9)
+        assert sim.last_speed_command(VEHICLE) == 5.0
+
+    def test_a_vehicle_already_crossing_is_never_held(self, agent, sim):
+        """It cannot stop mid-junction, whatever the clock says."""
+        agent.on_grant(make_grant(arrival=10.0, profile=[5.0, 6.0, 7.0]))
+        state = make_state(ReservationStatus.GRANTED)
+        state.road_id = ":INT_01_0_0"
+        agent.tick(state, sim_time=9.0)
         assert sim.last_speed_command(VEHICLE) == 5.0
 
     def test_holds_the_last_entry_once_the_profile_is_exhausted(self, agent, sim):

@@ -166,11 +166,34 @@ class TestMockDriver:
         assert state.reservation_status == ReservationStatus.CLEARING
         assert state.is_in_junction
 
-    def test_vehicle_leaves_the_junction_on_the_next_tick(self, mock_driver):
+    def test_the_vehicle_occupies_the_junction_for_the_time_it_takes_to_cross(
+        self, mock_driver
+    ):
+        """
+        Crossing used to take one tick, so a vehicle was in and out roughly
+        eighty ticks before the window it had reserved. The table was empty
+        whenever anyone asked and no request could ever conflict — a whole run
+        of the protocol without a single denial.
+        """
         state = make_state(status=ReservationStatus.GRANTED)
         mock_driver.after_agent_tick(VEHICLE, state, "INT_01")   # enters
-        mock_driver.after_agent_tick(VEHICLE, state, "INT_01")   # exits
+        assert state.is_in_junction
+
+        ticks = 1
+        while state.is_in_junction and ticks < 200:
+            mock_driver.after_agent_tick(VEHICLE, state, "INT_01")
+            ticks += 1
+
         assert not state.is_in_junction
+        assert ticks > 1, "a crossing that takes one tick reserves nothing"
+
+    def test_a_granted_vehicle_waits_for_its_window(self, mock_driver):
+        """The slot has not opened while late_arrival_delta is negative."""
+        state = make_state(status=ReservationStatus.GRANTED)
+        state.late_arrival_delta = -2.0
+        mock_driver.after_agent_tick(VEHICLE, state, "INT_01")
+        assert not state.is_in_junction
+        assert state.reservation_status == ReservationStatus.GRANTED
 
     def test_entering_moves_the_vehicle_to_the_intersection(self, mock_driver):
         state = make_state(x=-40.0, y=0.0, status=ReservationStatus.GRANTED)

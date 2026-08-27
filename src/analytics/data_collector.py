@@ -25,6 +25,10 @@ class DataCollector:
         self.collisions: int = 0
         # vehicle_id → sim_time of its first request for the current approach
         self._first_request_times: dict[str, float] = {}
+        # Kept aside on grant so a cancellation can hand it back. A vehicle that
+        # cancels has not finished waiting; it is about to ask again for the
+        # same crossing, and that is one negotiation, not two.
+        self._granted_request_times: dict[str, float] = {}
 
     def notify_request(self, vehicle_id: str, sim_time: float) -> None:
         """
@@ -40,7 +44,9 @@ class DataCollector:
 
     def notify_grant(self, grant: ReservationGrant, sim_time: float) -> None:
         # Closing the vehicle's negotiation: the next approach starts a new wait.
-        wait = sim_time - self._first_request_times.pop(grant.vehicle_id, sim_time)
+        started = self._first_request_times.pop(grant.vehicle_id, sim_time)
+        self._granted_request_times[grant.vehicle_id] = started
+        wait = sim_time - started
         self.grants.append(GrantEvent(
             vehicle_id=grant.vehicle_id,
             intersection_id=grant.intersection_id,
@@ -58,7 +64,20 @@ class DataCollector:
         ))
 
     def notify_cancel(self, cancel: ReservationCancel) -> None:
+        """
+        Record a cancellation, and reopen the vehicle's wait.
+
+        A vehicle cancels because it can no longer meet the slot it was given;
+        it then re-requests for the same crossing. Leaving the clock closed
+        restarted it on that next request, so the wait reported was the latency
+        of the final exchange rather than the time the vehicle spent trying to
+        get through. The baseline cancels heavily — hundreds of cycles against a
+        similar number of grants — so this is where its queueing delay went.
+        """
         self.cancellations.append(cancel)
+        started = self._granted_request_times.pop(cancel.vehicle_id, None)
+        if started is not None:
+            self._first_request_times.setdefault(cancel.vehicle_id, started)
 
     def notify_collisions(self, count: int) -> None:
         """
@@ -85,4 +104,5 @@ class DataCollector:
         self.cancellations.clear()
         self.throughput_snapshots.clear()
         self.collisions = 0
+        self._granted_request_times.clear()
         self._first_request_times.clear()

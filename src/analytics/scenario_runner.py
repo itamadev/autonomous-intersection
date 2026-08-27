@@ -129,6 +129,7 @@ class ScenarioRunner:
         self._agents: Dict[str, VehicleAgent] = {}
         self._vehicle_priority: Dict[str, VehiclePriority] = {}
         self._intersection_cleared_counts: Dict[str, int] = {}
+        self._unplannable_requests: int = 0
         self._spawner: Optional[VehicleSpawner] = None
         self._controller = SpeedController(sim)
         self._driver = driver or MockDriver(
@@ -265,6 +266,14 @@ class ScenarioRunner:
         self._record_final_throughput_window(
             total_ticks, self._sim.get_simulation_time()
         )
+
+        if self._unplannable_requests:
+            # Loud, because the symptom is an absence: vehicles that never asked
+            # do not appear as denials, and the run looks quieter than it was.
+            print(f"[runner] {self._unplannable_requests} requests could not be "
+                  f"planned in {scenario_name}/{policy_name} — those vehicles "
+                  f"held at the stop line without ever asking. Check that the "
+                  f"tile grid covers the junction box.")
 
         metrics = self._aggregator.aggregate(self._collector, scenario_name, policy_name)
         self._results.append(metrics)
@@ -440,6 +449,7 @@ class ScenarioRunner:
         self._agents.clear()
 
         self._collector.reset()
+        self._unplannable_requests = 0
         self._vehicle_priority.clear()
         # Managers carry grant/deny counters and a table of live reservations.
         # Left alone they accumulate across every scenario in the process, so
@@ -551,6 +561,15 @@ class ScenarioRunner:
             # Drive reservation protocol for IDLE / DENIED states
             self._maybe_send_request(vehicle_id, agent, state, sim_time, handler)
 
+            # Tell displaced vehicles at once, not at the end of the tick. A
+            # vehicle displaced while still approaching is then still
+            # approaching when it hears: it drops to IDLE and stays out. Delayed
+            # to the end of the loop, its own driver step ran first and put it
+            # into the junction, where on_preempted correctly exempts it from
+            # stopping — so it crossed on tiles that now belonged to someone
+            # else. The displacement was sound; only its delivery was late.
+            self._notify_preempted_vehicles()
+
             # Delegate GRANTED / CLEARING / REQUESTING to the agent FSM
             agent.tick(state, sim_time)
 
@@ -642,6 +661,12 @@ class ScenarioRunner:
         if not trajectory:
             # No crossing path available yet — retry on a later tick rather than
             # sending a request the manager would have to reject as malformed.
+            #
+            # Counted, because silence here is indistinguishable from success: a
+            # vehicle whose path can never be planned holds at the stop line for
+            # the whole run while the scenario reports no denials and no reason
+            # for the queue behind it.
+            self._unplannable_requests += 1
             return
 
         request = ReservationRequest(

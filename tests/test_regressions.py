@@ -827,3 +827,65 @@ class TestCommitmentSurvivesTheDriverMovingTheVehicle:
         state.road_id = ":INT_01_13_0"
         agent.note_junction_entry(state)
         assert "car" in manager._policy._committed
+
+
+class TestVehiclesCannotOutrunTheirOwnPlan:
+    """
+    VehicleAgent guards lateness but not earliness, and that asymmetry is
+    deliberate: the confirmed arrival is predicted from the vehicle's own
+    kinematics and the granted profile commands exactly that speed, so traffic
+    can delay a vehicle but nothing makes it early.
+
+    Adding a symmetric guard that holds a vehicle back was measured and is
+    harmful — braking invalidates the prediction the grant came from, so the
+    vehicle misses the slot it is waiting for, and throughput at Heavy density
+    halved. This test records the property the omission relies on, so that if it
+    ever stops holding the omission stops being safe.
+    """
+
+    def test_a_granted_vehicle_is_never_far_ahead_of_its_slot(self, capsys):
+        sim = SimMock()
+        sim.connect()
+        runner = ScenarioRunner(
+            sim=sim,
+            network=IntersectionNetworkFactory.build(policy_factory=FIFOPolicy),
+            world_state_provider=WorldStateProvider(sim),
+            tick_rate=20, scenario_duration_s=60, rng_seed=42,
+        )
+        early = []
+        original = VehicleAgent.note_junction_entry
+
+        def watched(self, state):
+            if (state.is_in_junction and not self._was_in_junction
+                    and self._current_grant is not None):
+                if state.late_arrival_delta < -self._late_arrival_threshold_s:
+                    early.append((self.vehicle_id, state.late_arrival_delta))
+            return original(self, state)
+
+        VehicleAgent.note_junction_entry = watched
+        try:
+            runner.run_scenario(TrafficDensity.HEAVY, "FIFO")
+        finally:
+            VehicleAgent.note_junction_entry = original
+        capsys.readouterr()
+
+        assert early == [], f"vehicles entered ahead of their slot: {early[:5]}"
+
+    def test_the_profile_is_followed_from_the_confirmed_time(self):
+        """The first profile entry is the speed the prediction assumed."""
+        sim = SimMock()
+        sim.connect()
+        agent = VehicleAgent(
+            "car", sim,
+            TrajectoryPlanner(TileGrid(10, 10), 0.05),
+            SpeedController(sim),
+        )
+        agent.on_grant(ReservationGrant(
+            vehicle_id="car", request_id="r1", confirmed_arrival_time=10.0,
+            speed_profile=[6.0, 7.0], reserved_tiles=[TileTimePair(1, 200)],
+        ))
+        state = VehicleState("car", 0.0, 0.0, 0.0, speed=6.0, heading=90.0,
+                             reservation_status=ReservationStatus.GRANTED,
+                             road_id="road_0")
+        agent.tick(state, 10.0)
+        assert sim.last_speed_command("car") == 6.0

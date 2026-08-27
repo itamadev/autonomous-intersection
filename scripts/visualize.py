@@ -582,8 +582,13 @@ class IntersectionSim:
             # as soon as the next step would put it inside.
             at_line = v.metres_to_junction <= VEHICLE_SPEED_MS * TICK_DURATION
             if not (early and at_line):
-                v.x += v.dx * VEHICLE_SPEED_MS * TICK_DURATION
-                v.y += v.dy * VEHICLE_SPEED_MS * TICK_DURATION
+                # A grant is permission to cross the junction, not permission to
+                # drive through the queue in front of it. Approaching at full
+                # speed regardless of the gap ahead put granted vehicles through
+                # the vehicles waiting on their own arm.
+                sf = self._follow_factor(v)
+                v.x += v.dx * VEHICLE_SPEED_MS * sf * TICK_DURATION
+                v.y += v.dy * VEHICLE_SPEED_MS * sf * TICK_DURATION
             # Crossing begins when the window opens, not merely when the vehicle
             # is inside the box. Without the second test a vehicle held at the
             # line flipped to CLEARING anyway and _place_on_schedule parked it on

@@ -29,6 +29,7 @@ _OVERRIDABLE: Dict[str, tuple] = {
     "scheduling_policy": ("scheduling", "policy"),
     "sumo_gui": ("sumo", "gui"),
     "sumo_net_file": ("sumo", "net_file"),
+    "emergency_share": ("vehicle", "emergency_share"),
 }
 
 _DEFAULTS: Dict[str, Any] = {
@@ -508,7 +509,7 @@ class SimulationConfig:
 
         Recognised keys are the names of the properties they replace:
         tick_rate, scenario_duration_s, scheduling_policy, sumo_gui,
-        sumo_net_file.
+        sumo_net_file, emergency_share.
         """
         unknown = sorted(set(settings) - set(_OVERRIDABLE))
         if unknown:

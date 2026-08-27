@@ -18,6 +18,10 @@ from src.state.vehicle_state import VehicleState
 _MOCK_JUNCTION_ROAD = ":MOCK_JUNCTION_0_0"
 _MOCK_OPEN_ROAD = "road_0"
 
+# Speed a mock vehicle is taken to cross the junction at. Only the crossing
+# duration depends on it; the mock has no kinematics of its own.
+_MOCK_CROSSING_SPEED_MS = 8.0
+
 
 class MockDriver(ISimulationDriver):
     """
@@ -39,6 +43,11 @@ class MockDriver(ISimulationDriver):
         self._network = network
         self._grid = tile_grid
         self._planner = planner
+        # Ticks each vehicle has spent inside the junction. A crossing that
+        # takes one tick is not a crossing: the vehicle was in and out long
+        # before the window it reserved, so the table was empty by the time
+        # anyone else asked and no request could ever conflict.
+        self._crossing_ticks: dict[str, int] = {}
 
     @property
     def planner(self) -> TrajectoryPlanner:
@@ -91,11 +100,35 @@ class MockDriver(ISimulationDriver):
         GRANTED -> inside the junction -> back out onto open road.
         """
         if state.reservation_status == ReservationStatus.GRANTED:
+            # Not before the slot opens. late_arrival_delta is sim_time minus
+            # the confirmed arrival, which the agent refreshes every tick, so a
+            # negative value means the reserved window has not started. Entering
+            # regardless put the vehicle through the junction roughly 80 ticks
+            # before the tiles it holds were its own.
+            if state.late_arrival_delta < 0.0:
+                return
             state.reservation_status = ReservationStatus.CLEARING
             state.road_id = _MOCK_JUNCTION_ROAD
+            self._crossing_ticks[vehicle_id] = 0
             self._teleport_to(state, intersection_id)
         elif state.reservation_status == ReservationStatus.CLEARING:
-            state.road_id = _MOCK_OPEN_ROAD
+            spent = self._crossing_ticks.get(vehicle_id, 0) + 1
+            self._crossing_ticks[vehicle_id] = spent
+            if spent >= self._crossing_duration_ticks():
+                state.road_id = _MOCK_OPEN_ROAD
+                self._crossing_ticks.pop(vehicle_id, None)
+
+    def _crossing_duration_ticks(self) -> int:
+        """
+        Ticks a vehicle occupies the junction, from the grid it crosses.
+
+        Derived rather than fixed at one tick so the time a vehicle holds its
+        tiles resembles the time it reserved them for. Otherwise the reservation
+        table is empty whenever anyone asks and conflict detection cannot fire.
+        """
+        span_m = self._grid.rows * self._grid.tile_size_m
+        seconds = span_m / _MOCK_CROSSING_SPEED_MS
+        return max(1, int(round(seconds / self._planner.tick_duration)))
 
     def after_clearance(
         self, vehicle_id: str, state: VehicleState, route: VehicleRoute

@@ -17,7 +17,7 @@ class WebsterBaseline:
     Webster's formula:
         C = (1.5 * L + 5) / (1 - Y)
         L = lost_time_per_phase * num_phases  (seconds total lost time)
-        Y = sum of critical flow ratios per phase
+        Y = sum over phases of (phase demand / saturation flow)
 
     During the tick loop, requests are evaluated against the current signal
     phase. Green → ReservationGrant with zero wait. Red → ReservationDeny
@@ -45,8 +45,19 @@ class WebsterBaseline:
 
         vehicles_per_hour = spawn_rate * 3600.0
         L = self._LOST_TIME_PER_PHASE * self._NUM_PHASES
+
+        # Y is the *sum* of the critical flow ratios, one per phase — Webster's
+        # measure of how much of the junction's capacity the demand asks for.
+        # Demand is split evenly across the four phases, so each contributes
+        # (q/4)/s and the four together come to q/s.
+        #
+        # Taking a single phase's ratio, as this once did, makes Y four times
+        # too small and the cycle barely respond to demand: 17.5 s at 200 veh/hr
+        # against 20.4 s at 1200, where Webster gives 19.1 s and 51.0 s. It
+        # timed the signal as though the junction were four times its real
+        # capacity, which flattered the baseline this study is measured against.
         critical_flow_per_phase = vehicles_per_hour / self._NUM_PHASES
-        Y = critical_flow_per_phase / self._SATURATION_FLOW_VPH
+        Y = self._NUM_PHASES * (critical_flow_per_phase / self._SATURATION_FLOW_VPH)
         Y = min(Y, 0.95)  # cap to avoid division by zero at extreme saturation
 
         self._cycle_length: float = (1.5 * L + 5.0) / (1.0 - Y)

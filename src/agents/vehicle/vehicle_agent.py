@@ -160,6 +160,20 @@ class VehicleAgent:
         space-time path the manager reserved. Before the slot opens the vehicle
         holds the first entry; once the profile is exhausted it holds the last,
         which carries it out of the junction.
+
+        **Only lateness is guarded, and that asymmetry is deliberate.** The
+        confirmed arrival is predicted from this vehicle's own kinematics, and
+        the profile commands exactly the speed that prediction assumed, so the
+        vehicle can be delayed by traffic but cannot outrun its own plan.
+        Measured over a live run: 66 junction entries, none earlier than 0.05 s
+        before the confirmed time, and none early by more than a tick.
+
+        Holding a vehicle back to wait for its slot was tried and is worse than
+        the problem. Braking invalidates the prediction the grant was issued
+        from, so the vehicle then misses the slot it was waiting for, cancels,
+        re-requests and misses again — the livelock ARCHITECTURE §5.7 describes.
+        Measured at Heavy density it halved throughput, 9.5 to 5.0 veh/min, and
+        raised mean wait from 0.50 s to 2.29 s.
         """
         if not self._current_grant:
             return

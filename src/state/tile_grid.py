@@ -17,15 +17,21 @@ class TileGrid:
         self,
         rows: int = 10,
         cols: int = 10,
-        tile_size_m: float = 1.5,
+        tile_size_m: float = 2.2,
     ) -> None:
         """
         Args:
             rows, cols:  Grid dimensions.
-            tile_size_m: Edge length of one tile in metres. The default 1.5m
-                         over a 10x10 grid covers a 15m x 15m junction — one
-                         tile is narrower than a vehicle, so the tile
-                         approximation never under-reserves.
+            tile_size_m: Edge length of one tile in metres. The default 2.2m
+                         over a 10x10 grid spans 22m, which covers the 20.8m
+                         junction box netconvert generates for a 4-way, 2-lane
+                         intersection — the same figure simulation_config.yaml
+                         ships. A grid smaller than the junction is worse than
+                         a coarse one: plan_from_path drops the samples that
+                         fall outside it, so the parts of a crossing the grid
+                         does not reach are simply never reserved. One tile is
+                         still narrower than a vehicle, so the approximation
+                         never under-reserves the space it does cover.
         """
         if rows <= 0 or cols <= 0:
             raise ValueError("Grid dimensions must be positive integers.")
