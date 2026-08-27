@@ -661,6 +661,26 @@ longer owns. The rule is only worth as much as the instant it is applied.
 
 **Alternative rejected:** Using SUMO's native TLS system for the baseline (set phase timings via `traci.trafficlight.setPhase()`). This would produce more realistic signal behavior but would make the baseline incomparable — SUMO's TLS model has different latency characteristics than the Python-level `WebsterBaseline`. Keeping both in Python ensures the comparison is controlled.
 
+**Two rules make the Python controller behave like a signal rather than like a
+reservation system, and both were arrived at by finding it did not.**
+
+*The aspect is read on arrival, not on request.* A driver 50 m back who sees green
+does not get to cross on it. Judging the request instead sent vehicles at a green
+that had ended by the time they reached the line.
+
+*A grant lasts until the green ends, not until the predicted arrival.* A signal
+does not withdraw right of way from a driver stuck behind the queue — the queue
+discharges together, and whoever is still short of the line when the light changes
+waits for the next cycle. Expiring at the predicted arrival made every delayed
+vehicle cancel and re-request, usually into red.
+
+Together these were the difference between a baseline whose queues never cleared —
+mean delay doubling with every doubling of run length, at a demand Webster's
+formula puts at half capacity — and one that settles at 17.4 s at heavy demand
+however long the run, within about 15% of Webster's analytic prediction. A
+baseline is part of the experiment, and the check that matters is agreement with
+theory rather than agreement with its own previous output.
+
 ---
 
 ## 6. Alternative Architectural Decisions

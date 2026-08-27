@@ -325,7 +325,7 @@ def write_all_plots(exporter, output_dir: str) -> List[str]:
         ),
         _paired_bar_figure(
             exporter, "throughput",
-            "AIM keeps scaling where the fixed signal degrades",
+            "AIM moves more traffic at every demand level",
             f"Vehicles clearing a managed intersection per minute. {spread_note}",
             "Throughput (veh/min)", "{:.1f}",
             out / "throughput_comparison.png",

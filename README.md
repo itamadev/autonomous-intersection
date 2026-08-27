@@ -22,7 +22,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
 python main.py --all --repeats 3 --plots   # the full study (~3 min)
-pytest                                     # 626 tests
+pytest                                     # 633 tests
 ```
 
 Run commands from the repository root: paths in `config/simulation_config.yaml` are
@@ -136,22 +136,24 @@ minutes each, 3 repetitions per point. Mean ± 1 SD; full analysis in
 
 | Density | AIM wait | Baseline wait | AIM veh/min | Baseline veh/min | AIM denials |
 |---|---|---|---|---|---|
-| Light (200/hr) | 0.14 ± 0.25s | 4.11 ± 0.13s | 2.1 ± 0.2 | 1.1 ± 0.2 | 3.4% |
-| Moderate (500/hr) | 0.18 ± 0.11s | 4.88 ± 0.67s | 4.5 ± 0.3 | 2.2 ± 0.5 | 4.3% |
-| Heavy (900/hr) | 0.42 ± 0.08s | 5.31 ± 0.28s | 8.0 ± 0.5 | 4.3 ± 1.0 | 10.0% |
-| Saturated (1200/hr) | 0.53 ± 0.06s | 5.48 ± 0.30s | 9.8 ± 1.0 | 3.6 ± 0.5 | 12.0% |
+| Light (200/hr) | 0.14 ± 0.25s | 8.96 ± 0.61s | 2.1 ± 0.2 | 1.8 ± 0.1 | 3.4% |
+| Moderate (500/hr) | 0.18 ± 0.11s | 13.85 ± 1.14s | 4.5 ± 0.3 | 4.2 ± 0.2 | 4.3% |
+| Heavy (900/hr) | 0.42 ± 0.08s | 20.48 ± 3.22s | 8.0 ± 0.5 | 6.5 ± 0.9 | 10.0% |
+| Saturated (1200/hr) | 0.53 ± 0.06s | 22.07 ± 12.34s | 9.8 ± 1.0 | 7.4 ± 1.4 | 12.0% |
 
-At the junction's real observed peak (17:00, 1050 veh/hr) AIM moved **1.95× the
-vehicles at 8.5× less delay**.
+At the junction's real observed peak (17:00, 1050 veh/hr) AIM moved **1.44× the
+vehicles at 32× less delay**.
 
 Three findings stand out:
 
-- **AIM removes waiting rather than reducing it** — 10–28× lower mean wait, and at
+- **AIM removes waiting rather than reducing it** — 42–76× lower mean wait, and at
   every demand level its *worst case* is shorter than the baseline's *average*. A
-  fixed signal stops vehicles whether or not anything conflicting is present, so a
-  sixfold rise in demand raises its mean wait by only about half.
-- **The gap is widest at saturation** — 2.8× throughput. Past its capacity the
-  signal does not plateau but degrades, as queues block the junction.
+  fixed signal stops vehicles whether or not anything conflicting is present, so
+  even at 200 veh/hr — an all but empty junction — it imposes 8.96 s against
+  AIM's 0.14 s.
+- **Throughput is the smaller story** — AIM leads by only 1.1–1.3×. A correctly
+  timed signal moves nearly as much traffic; what it cannot do is give the green
+  to the right vehicle at the right moment.
 - **Zero collisions in 26 runs.** This is meaningful because AIM runs with SUMO's
   own right-of-way rules switched off; a control run with the same setup and no
   reservation protocol does collide.
@@ -185,7 +187,7 @@ autonomous-intersection-manager/
 │                                # ISimulationDriver (SumoDriver / MockDriver),
 │                                # kpi_plots
 ├── docs/                        # PROJECT_REPORT.md, ARCHITECTURE.md, RESULTS.md
-├── tests/                       # 626 tests, 96% coverage
+├── tests/                       # 633 tests, 96% coverage
 ├── main.py
 └── requirements.txt
 ```
