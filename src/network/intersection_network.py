@@ -97,17 +97,43 @@ class IntersectionNetwork:
 
         Returns the VehicleRoute with the full intersection sequence.
         """
-        origin_id = self._router.nearest_intersection(origin_x, origin_y)
-        dest_id = self._router.nearest_intersection(destination_x, destination_y)
-
-        if origin_id is None or dest_id is None:
-            route = VehicleRoute(vehicle_id=vehicle_id, sequence=[], completed=True)
-        else:
-            sequence = self._router.route(origin_id, dest_id)
-            route = VehicleRoute(vehicle_id=vehicle_id, sequence=sequence)
+        sequence = self.route_between(
+            origin_x, origin_y, destination_x, destination_y
+        )
+        # An empty sequence is a vehicle with nothing to do, and it has to say
+        # so. Left at completed=False it could never request (no current
+        # manager), never clear (on_vehicle_cleared returns early on a route
+        # with no intersection) and was never despawned — the runner only
+        # removes routes that report themselves complete. It was ticked, and
+        # counted as active, for the rest of the run.
+        route = VehicleRoute(
+            vehicle_id=vehicle_id, sequence=sequence, completed=not sequence
+        )
 
         self._vehicle_routes[vehicle_id] = route
         return route
+
+    def route_between(
+        self,
+        origin_x: float,
+        origin_y: float,
+        destination_x: float,
+        destination_y: float,
+    ) -> List[str]:
+        """
+        Intersections a vehicle travelling between these points would pass.
+
+        The same computation register_vehicle_route performs, without recording
+        anything. Exposed so the demand actually arriving at a junction can be
+        derived before a run: a controller calibrated to the network-wide spawn
+        rate is timed for every vehicle in the simulation, not for the ones that
+        reach it.
+        """
+        origin_id = self._router.nearest_intersection(origin_x, origin_y)
+        dest_id = self._router.nearest_intersection(destination_x, destination_y)
+        if origin_id is None or dest_id is None:
+            return []
+        return self._router.route(origin_id, dest_id)
 
     def get_route(self, vehicle_id: str) -> Optional[VehicleRoute]:
         """Return the current VehicleRoute for a vehicle, or None if unregistered."""

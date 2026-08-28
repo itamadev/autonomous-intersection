@@ -8,15 +8,6 @@ from src.network.vehicle_route import VehicleRoute
 from src.state.tile_time_pair import TileTimePair
 from src.state.vehicle_state import VehicleState
 
-_DEFAULT_VEHICLE_LENGTH_M = 4.5
-_DEFAULT_VEHICLE_WIDTH_M = 2.0
-
-# Road id given to a mock vehicle while it is inside a junction. The leading
-# colon is SUMO's marker for a junction-internal road, so VehicleAgent's
-# clearance logic reads a mock run exactly as it reads a live one.
-_MOCK_JUNCTION_ROAD = ":MOCK_JUNCTION_0_0"
-_MOCK_OPEN_ROAD = "road_0"
-
 
 class ISimulationDriver(ABC):
     """
@@ -101,3 +92,22 @@ class ISimulationDriver(ABC):
         event will ever arrive for them. Empty by default.
         """
         return []
+
+    def reset(self) -> None:      # noqa: B027 - optional hook, not abstract
+        """
+        Discard any per-vehicle state before a new scenario.
+
+        A no-op by default, since a driver that reads everything from the
+        simulator carries nothing of its own. One that tracks progress must
+        implement it: the runner destroys every vehicle between scenarios, and
+        anything still mid-crossing left an entry that nothing would ever remove
+        — a leak that grew for the whole process across a 24-run sweep.
+        """
+
+    def forget(self, vehicle_id: str) -> None:   # noqa: B027 - optional hook
+        """
+        Discard whatever is remembered about one vehicle, on despawn.
+
+        A no-op by default. The counterpart to reset() for a single vehicle, so
+        a long run does not accumulate the vehicles it has already finished with.
+        """

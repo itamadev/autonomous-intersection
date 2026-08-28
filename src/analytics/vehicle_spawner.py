@@ -136,20 +136,29 @@ class VehicleSpawner:
         if sim_time < self._next_spawn_time:
             return None
 
-        config = self._configs[self._config_index % len(self._configs)]
-        self._config_index += 1
-        config = self._maybe_promote_to_emergency(config)
-
-        vehicle_id = self._sim.spawn_vehicle(
-            blueprint_id=config.blueprint_id,
-            spawn_point_index=config.spawn_point_index,
+        config = self._maybe_promote_to_emergency(
+            self._configs[self._config_index % len(self._configs)]
         )
-        self._spawned_count += 1
+
+        # The timer moves on whether or not the simulator accepts the vehicle,
+        # and the approach only advances if it does. Advancing the timer last
+        # left it in the past after a refused insertion, so the spawner retried
+        # every tick for the rest of the run — 32 attempts in 20 seconds — and
+        # advancing the approach first meant a refusal consumed a direction, so
+        # the surviving arrivals were no longer evenly spread over the arms.
+        #
         # Advanced from the time the spawn was due, not from the time it was
         # noticed. Rebasing on sim_time threw away the overshoot — up to a tick
         # each time — so arrivals came in slightly under the configured rate and
         # the gaps were no longer exponentially distributed.
         self._next_spawn_time += self._draw_next_interval()
+
+        vehicle_id = self._sim.spawn_vehicle(
+            blueprint_id=config.blueprint_id,
+            spawn_point_index=config.spawn_point_index,
+        )
+        self._config_index += 1
+        self._spawned_count += 1
         return vehicle_id, config
 
     def _maybe_promote_to_emergency(self, config: SpawnConfig) -> SpawnConfig:

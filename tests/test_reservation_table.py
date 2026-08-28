@@ -15,8 +15,8 @@ def simple_trajectory():
 
 def test_reserve_and_check(table, simple_trajectory):
     table.reserve("vehicle_A", simple_trajectory)
-    assert not table.is_slot_free(simple_trajectory[0])
-    assert not table.is_slot_free(simple_trajectory[1])
+    assert table.owner(simple_trajectory[0]) == "vehicle_A"
+    assert table.owner(simple_trajectory[1]) == "vehicle_A"
 
 
 def test_no_conflict_on_empty_table(table, simple_trajectory):
@@ -49,8 +49,8 @@ def test_release_expired(table):
     table.reserve("vehicle_B", future)
     freed = table.release_expired(current_timestep=50)
     assert freed == 1
-    assert table.is_slot_free(past[0])
-    assert not table.is_slot_free(future[0])
+    assert table.owner(past[0]) is None
+    assert table.owner(future[0]) == "vehicle_B"
 
 
 def test_occupancy(table, simple_trajectory):

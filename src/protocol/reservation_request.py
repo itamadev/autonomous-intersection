@@ -2,7 +2,7 @@ from __future__ import annotations
 import uuid
 import time
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 from src.protocol.vehicle_priority import VehiclePriority
 from src.state.tile_time_pair import TileTimePair
 
@@ -25,6 +25,17 @@ class ReservationRequest:
     approach_id: str = ""       # road the vehicle is approaching on
     approach_bearing: float = 0.0   # direction of travel, degrees, 0 = North
     priority: VehiclePriority = VehiclePriority.NORMAL
+    arrival_timestep: Optional[int] = None
+    """
+    The tick arrival_time falls on, when the sender knows it.
+
+    Carried so a policy can anchor the granted speed profile at the arrival
+    without knowing the tick duration. The profile is read as ticks elapsed
+    since the confirmed arrival, but a trajectory opens a tolerance *before*
+    that arrival, so a profile measured from the trajectory's own first tick
+    starts in the wrong place. None means the sender did not say, and the
+    profile falls back to spanning the trajectory.
+    """
     """
     Which arm of the intersection the vehicle is arriving from, as an
     identifier and as a compass bearing.

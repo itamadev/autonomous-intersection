@@ -54,19 +54,6 @@ class TestIndexArithmetic:
             grid.tile_coords(100)
 
 
-class TestNeighbours:
-    def test_interior_tile_has_four(self, grid):
-        assert len(grid.neighbours(grid.tile_id(5, 5))) == 4
-
-    def test_corner_tile_has_two(self, grid):
-        assert len(grid.neighbours(grid.tile_id(0, 0))) == 2
-
-    def test_neighbours_exclude_diagonals(self, grid):
-        found = set(grid.neighbours(grid.tile_id(5, 5)))
-        assert grid.tile_id(4, 4) not in found
-        assert grid.tile_id(4, 5) in found
-
-
 class TestWorldCoordinateMapping:
     def test_centre_of_grid_maps_to_middle_tile(self, grid):
         # A 10x10 grid centred on the origin puts (0,0) on the boundary between

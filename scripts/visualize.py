@@ -46,7 +46,7 @@ import pygame
 
 from src.agents.intersection.intersection_manager import IntersectionManager
 from src.agents.intersection.policies.fifo_policy import FIFOPolicy
-from src.protocol import ReservationRequest, ReservationGrant, ReservationCancel
+from src.protocol import ReservationRequest, ReservationGrant
 from src.state.tile_grid import TileGrid
 from src.state.tile_time_pair import TileTimePair
 from src.analytics.data_collector import DataCollector
@@ -298,7 +298,12 @@ class SimVehicle:
     # space a vehicle occupies is the space it was actually granted.
     tile_ticks: List[int] = field(default_factory=list)
     spawn_tick: int = 0
-    request_tick: int = 0
+    # None until the vehicle asks. Tick 0 is a real tick — the first
+    # spawn can land on it and request the same tick — so a plain 0
+    # default made `if v.request_tick` read "never asked" for a vehicle
+    # that had, and it was left out of the completed count and the
+    # throughput sparkline for the whole session.
+    request_tick: Optional[int] = None
     ticks_since_deny: int = 0
     done: bool = False
 
@@ -410,7 +415,11 @@ def load_network_topology(
         if from_sumo is not None and from_sumo.nodes:
             return from_sumo
         print("[visualize] Network has no junctions; using the built-in ring.")
-    except (ConfigError, OSError, KeyError, ValueError) as exc:
+    except (ConfigError, OSError, KeyError, ValueError, RuntimeError) as exc:
+        # RuntimeError included because SumoNetworkLoader raises it when sumolib
+        # is missing — which is exactly the case this fallback exists for, and
+        # the one it used to die on: the committed network file is there, so the
+        # loader is chosen, and then it cannot read it.
         print(f"[visualize] Could not read the network ({exc.__class__.__name__}); "
               f"using the built-in ring.")
     return MockTopologyLoader().load()
@@ -510,7 +519,7 @@ class IntersectionSim:
             self._tick_vehicle(v)
             if not v.done:
                 keep.append(v)
-            elif v.state == "CLEARING" and v.request_tick:
+            elif v.state == "CLEARING" and v.request_tick is not None:
                 self.completed += 1
                 self._spark_accum += 1
         self.vehicles = keep
@@ -572,6 +581,32 @@ class IntersectionSim:
             return
 
         elif v.state == "GRANTED":
+            # A window that has closed is no longer permission to cross. The
+            # queue ahead can hold a granted vehicle past its last reserved
+            # tick — _follow_factor stops it dead within MIN_FOLLOW_M, and a
+            # refused turner shares its lane — and without this it carried on
+            # into the box on a reservation manager.tick had already expired,
+            # possibly into tiles since granted to somebody else. VehicleAgent
+            # has _check_late_arrival for exactly this; the visualiser had
+            # nothing, and its own _place_on_schedule docstring claims two
+            # vehicles cannot be drawn overlapping.
+            if (
+                v.tile_ticks
+                and self.tick > v.tile_ticks[-1]
+                and not v.inside_intersection
+            ):
+                self.manager.on_vehicle_cleared(v.vid)
+                v.grant = None
+                v.tile_ticks = []
+                # The request id goes too. The IDLE branch only asks when it is
+                # unset, so leaving it made the vehicle a ghost: it could never
+                # request again and drove on through the junction holding
+                # nothing at all.
+                v.request_id = None
+                v.state = "DENIED"
+                v.ticks_since_deny = 0
+                return
+
             # Approach, but do not cross the stop line before the tick the
             # first tile was reserved for. Entering early is what made two
             # vehicles meet inside the junction: both held a reservation on the
@@ -609,12 +644,12 @@ class IntersectionSim:
             if not v.inside_intersection and (
                 abs(v.x) > half + 1 or abs(v.y) > half + 1
             ):
-                cancel = ReservationCancel(
-                    vehicle_id=v.vid,
-                    request_id=v.request_id or "",
-                    reason="cleared",
-                )
-                self.manager.handle_cancel(cancel)
+                # One call. handle_cancel and on_vehicle_cleared both route to
+                # IntersectionManager._release_vehicle, so cancelling first made
+                # the clearance a guaranteed no-op — and the ReservationCancel
+                # built to reach it was observed by nothing, since this
+                # collector is fed only notify_request/grant/deny. Clearing is
+                # what actually happened here, so that is what is reported.
                 self.manager.on_vehicle_cleared(v.vid)
                 v.done = True
                 return
@@ -667,19 +702,26 @@ class IntersectionSim:
         )
 
         v.request_tick = self.tick
-        self.collector.notify_request(req.vehicle_id, float(self.tick))
-        result = self.manager.handle_request(req, float(self.tick))
+        # Seconds, not ticks. DataCollector measures a wait by subtracting one
+        # of these from another and ScenarioMetrics reports it in seconds, so
+        # feeding it tick indices made the panel's 'Mean wait' twenty times too
+        # large. The same call used to mix the two: req.arrival_time is in
+        # seconds while current_time was a tick count, so the policy's retry
+        # window came out one tick wide instead of one second.
+        now = self.tick * TICK_DURATION
+        self.collector.notify_request(req.vehicle_id, now)
+        result = self.manager.handle_request(req, now)
 
         if isinstance(result, ReservationGrant):
             v.state      = "GRANTED"
             v.grant      = result
             v.request_id = result.request_id
             v.tile_ticks = schedule
-            self.collector.notify_grant(result, float(self.tick))
+            self.collector.notify_grant(result, now)
         else:
             v.state           = "DENIED"
             v.ticks_since_deny = 0
-            self.collector.notify_deny(result, float(self.tick))
+            self.collector.notify_deny(result, now)
 
     # ------------------------------------------------------------------
     def _place_on_schedule(self, v: SimVehicle) -> bool:

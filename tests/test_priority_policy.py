@@ -111,9 +111,10 @@ class TestOrdinaryTrafficBehavesAsFirstComeFirstServed:
         assert isinstance(result, ReservationDeny)
 
     def test_a_denial_carries_a_retry_window(self, policy, table):
+        """Measured from the refusal, so it does not depend on the approach."""
         grant_through(policy, table, request("first"))
         result = policy.evaluate(request("second"), table, 0.0)
-        assert result.earliest_retry_time > 10.0
+        assert result.earliest_retry_time == pytest.approx(1.0)
 
     def test_the_retry_buffer_is_configurable(self, table):
         short, long_ = PriorityPolicy(0.5), PriorityPolicy(4.0)

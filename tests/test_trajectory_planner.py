@@ -246,10 +246,5 @@ class TestApproximatePlanning:
         assert {p.tile_id for p in traj} == {42}
         assert len(traj) > 1, "held for its occupancy, not a single instant"
 
-    def test_arrival_timestep_scales_with_distance(self, planner):
-        near = planner.arrival_timestep(0.0, distance_to_intersection=10.0, speed=10.0)
-        far = planner.arrival_timestep(0.0, distance_to_intersection=100.0, speed=10.0)
-        assert far > near
-
-    def test_arrival_timestep_of_stationary_vehicle_is_zero(self, planner):
-        assert planner.arrival_timestep(5.0, distance_to_intersection=10.0, speed=0.0) == 0
+    def test_a_later_arrival_lands_on_a_later_timestep(self, planner):
+        assert planner.timestep_at(1.0) < planner.timestep_at(10.0)

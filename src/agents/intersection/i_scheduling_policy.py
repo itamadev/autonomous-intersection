@@ -61,6 +61,17 @@ class ISchedulingPolicy(ABC):
         same space.
         """
 
+    def is_committed(self, vehicle_id: str) -> bool:
+        """
+        Whether this vehicle has entered the junction and can no longer yield.
+
+        False by default, matching mark_committed's default of doing nothing.
+        The manager asks before releasing a reservation on a vehicle's behalf:
+        a vehicle mid-crossing must keep the tiles it is standing on whatever
+        else happens to its request.
+        """
+        return False
+
     def forget(self, vehicle_id: str) -> None:   # noqa: B027 - optional hook
         """
         Discard anything remembered about one vehicle, once it holds nothing.

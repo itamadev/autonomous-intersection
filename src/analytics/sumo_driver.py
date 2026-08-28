@@ -11,10 +11,11 @@ from src.sim_interface.i_sim_interface import ISimInterface
 from src.state.tile_grid import TileGrid
 from src.state.tile_time_pair import TileTimePair
 from src.state.reservation_status import ReservationStatus
+from src.state.vehicle_dimensions import (
+    DEFAULT_VEHICLE_LENGTH_M,
+    DEFAULT_VEHICLE_WIDTH_M,
+)
 from src.state.vehicle_state import VehicleState
-
-_DEFAULT_VEHICLE_LENGTH_M = 4.5
-_DEFAULT_VEHICLE_WIDTH_M = 2.0
 
 
 class SumoDriver(ISimulationDriver):
@@ -79,8 +80,8 @@ class SumoDriver(ISimulationDriver):
             centre_y=node.world_y,
             arrival_time=self.arrival_time(state, sim_time, distance_m, speed),
             speed=speed,
-            vehicle_length=_DEFAULT_VEHICLE_LENGTH_M,
-            vehicle_width=_DEFAULT_VEHICLE_WIDTH_M,
+            vehicle_length=DEFAULT_VEHICLE_LENGTH_M,
+            vehicle_width=DEFAULT_VEHICLE_WIDTH_M,
         )
 
     def arrival_time(
@@ -113,5 +114,13 @@ class SumoDriver(ISimulationDriver):
         """Nothing to do — SUMO already moved the vehicle onto the next road."""
 
     def vanished_vehicle_ids(self) -> List[str]:
-        arrived = getattr(self._sim, "arrived_vehicle_ids", None)
-        return list(arrived()) if callable(arrived) else []
+        """
+        Vehicles gone from the run: those SUMO removed, and those it never
+        placed. Both need deregistering, and no clearance event will arrive for
+        either — a vehicle abandoned at the departure lane would otherwise stay
+        in every registry until the scenario ended.
+        """
+        return [
+            *self._sim.arrived_vehicle_ids(),
+            *self._sim.abandoned_vehicle_ids(),
+        ]

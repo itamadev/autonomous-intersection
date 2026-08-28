@@ -212,8 +212,18 @@ class TestSpeedControllerBraking:
 
     def test_allowance_follows_the_braking_law(self, controller, sim):
         # v = sqrt(2 * a * s) with a = 2.0 m/s^2 and s = distance - 3m margin.
+        controller.brake_for_stop_line(VEHICLE, distance_m=12.0)
+        assert sim.last_speed_command(VEHICLE) == pytest.approx(math.sqrt(2 * 2.0 * 9.0))
+
+    def test_the_allowance_is_capped_at_the_cruise_speed(self, controller, sim):
+        """
+        The law gives a ceiling on what is safe, not a speed to aim for. At 28 m
+        it works out at 10 m/s, which on an 8 m/s road is a command to break the
+        limit — and SimMock records a commanded speed as the observed one, so
+        the vehicle then planned its next crossing at that speed too.
+        """
         controller.brake_for_stop_line(VEHICLE, distance_m=28.0)
-        assert sim.last_speed_command(VEHICLE) == pytest.approx(math.sqrt(2 * 2.0 * 25.0))
+        assert sim.last_speed_command(VEHICLE) == pytest.approx(8.0)
 
     def test_allowance_increases_with_distance(self, controller, sim):
         controller.brake_for_stop_line(VEHICLE, distance_m=10.0)
@@ -244,15 +254,3 @@ class TestSpeedControllerBasics:
         controller.set_target_speed(VEHICLE, -5.0)
         assert sim.last_speed_command(VEHICLE) == 0.0
 
-    def test_decelerate_uses_the_observed_speed(self, controller, sim):
-        """
-        Falling back to the last commanded speed reads zero for a vehicle that
-        has been cruising under the simulator's model, braking it to a
-        standstill in one tick.
-        """
-        controller.decelerate(VEHICLE, current_speed=10.0, tick_duration=0.05)
-        assert sim.last_speed_command(VEHICLE) == pytest.approx(10.0 - 2.0 * 0.05)
-
-    def test_stop_commands_zero(self, controller, sim):
-        controller.stop(VEHICLE)
-        assert sim.last_speed_command(VEHICLE) == 0.0

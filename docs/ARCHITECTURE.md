@@ -350,11 +350,30 @@ ahead.
 #### `_follow_grant()` — execute speed profile
 Indexes into the granted `speed_profile` list by elapsed ticks since `confirmed_arrival_time`. Calls `adapter.set_speed()` each tick.
 
-#### `_handle_denial()` — decelerate and retry
-Gradually reduces speed while waiting for `earliest_retry_time`. Transitions back to `IDLE` when retry time is reached, triggering a fresh `ReservationRequest` on the next tick.
+#### `_handle_denial()` — hold and retry
+Holds the vehicle at the stop-line limit while waiting for `earliest_retry_time`, then transitions back to `IDLE`, triggering a fresh `ReservationRequest` on the next tick.
+
+`earliest_retry_time` is `current_time + retry_buffer_seconds`. Anchoring it to
+the vehicle's predicted *arrival* instead made the deadband travel time plus the
+buffer, so on a configured buffer of one second a vehicle refused at the line
+retried after 1 s and one refused 50 m back was held for 8.8 s — the same
+setting meaning two different things depending on where the vehicle happened to
+be.
 
 #### `_check_late_arrival()` — cancel on trajectory drift
-Compares current simulation time against `confirmed_arrival_time`. If delta exceeds `LATE_ARRIVAL_THRESHOLD_S` (default 0.5s), sends `ReservationCancel` and resets to `IDLE`.
+Compares current simulation time against the grant's deadline. A reservation
+policy times a grant to the vehicle's own kinematics, so the deadline is
+`confirmed_arrival_time + LATE_ARRIVAL_THRESHOLD_S` (default 0.5s); a controller
+that instead grants a window of its own states it in `ReservationGrant.valid_until`,
+and that is used where present. The fixed signal does exactly that: a queue
+discharges together, so a vehicle held up behind others is still entitled to
+cross until its green ends.
+
+Past the deadline the agent sends a `ReservationCancel` and resets to `IDLE` —
+but only once the release has actually happened. The transition used to be
+unconditional while the cancel itself was a silent no-op for a grant carrying no
+request id, which returned the vehicle to `IDLE` with its tiles still reserved
+under its own name.
 
 #### `_check_cleared()` — detect junction exit
 SUMO internal junction edges have IDs starting with `:` (e.g., `:INT_NORTH_0_0`). When `state.road_id` no longer starts with `:`, the vehicle has fully exited the junction.
@@ -405,6 +424,23 @@ distance and a straight tile-to-tile crossing. Junction entry and exit are synth
 by writing the same `:`-prefixed road markers SUMO produces, so `VehicleAgent` runs
 its real clearance logic rather than a test-only shortcut — a mock run exercises the
 same FSM transitions a live run does.
+
+**Each approach crosses its own space.** The entry and exit tiles come from the
+vehicle's bearing, each direction taking the lane right of the centre line as
+traffic driving on the right would. Opposing through movements then run parallel
+and never share a tile, while crossing movements meet in the middle and conflict —
+the conflict structure of a real four-arm junction. Both tiles used to be
+constants, one corner to the other, so all four approaches reserved the same
+diagonal and any two vehicles arriving together conflicted whatever their
+directions: `--mock` measured a single-server queue rather than a reservation
+grid, and its denial rate was not comparable with a SUMO run's.
+
+**A crossing lasts exactly as long as its reservation.** The time a vehicle
+occupies the junction is taken from the trajectory it was granted, not from a
+constant derived from the grid and a fixed speed. The two disagreed — 55 ticks
+held against a 37-tick window at 13.7 m/s — so a vehicle stood on tiles the
+manager had already freed and could already have granted to somebody else, which
+the mock has no collision detection to catch.
 
 Adding a third backend means adding an implementation here and changing nothing in
 `ScenarioRunner` (Open/Closed).
@@ -659,6 +695,27 @@ longer owns. The rule is only worth as much as the instant it is applied.
 
 `WebsterBaseline.handle_request()` computes a cycle-based grant/deny purely in Python using Webster's formula. The ScenarioRunner is identical for AIM and baseline runs — only the injected handler changes.
 
+**Under SimMock it also holds the tiles it grants.** A signal decides *when* a
+vehicle may go; something else has to stop two of them occupying the same space
+at once. In SUMO that is the simulator's own right-of-way, re-enabled for
+baseline runs. SimMock has no such model — `set_simulator_right_of_way` only
+stores a flag — so without the reservation network a mock green phase discharged
+an unbounded number of vehicles through one junction simultaneously, while the
+AIM arm of the same comparison was serialised by the table. The two arms were
+not measuring the same junction. The signal is therefore given the network
+wherever the simulator does not arbitrate, and the table then supplies physical
+exclusion only: a vehicle refused there is refused for want of space, not green.
+
+**It is calibrated with the demand one junction sees, not the network's.**
+Webster's formula sizes a cycle for a single junction. Each spawned vehicle
+crosses two of the ring's four junctions, so a junction receives half the spawn
+rate — `ScenarioRunner.junction_demand_ratio` derives that from the spawn
+blueprints and the topology rather than hard-coding it. Feeding the formula the
+network-wide rate sized the cycle for every vehicle in the simulation: 51.0 s at
+Saturated where 25.5 s is correct. Baseline delay scales with cycle length, so
+the AIM-vs-signal comparison was being taken against a signal timed for twice
+the traffic it was given.
+
 **Alternative rejected:** Using SUMO's native TLS system for the baseline (set phase timings via `traci.trafficlight.setPhase()`). This would produce more realistic signal behavior but would make the baseline incomparable — SUMO's TLS model has different latency characteristics than the Python-level `WebsterBaseline`. Keeping both in Python ensures the comparison is controlled.
 
 **Two rules make the Python controller behave like a signal rather than like a
@@ -668,11 +725,20 @@ reservation system, and both were arrived at by finding it did not.**
 does not get to cross on it. Judging the request instead sent vehicles at a green
 that had ended by the time they reached the line.
 
-*A grant lasts until the green ends, not until the predicted arrival.* A signal
-does not withdraw right of way from a driver stuck behind the queue — the queue
-discharges together, and whoever is still short of the line when the light changes
-waits for the next cycle. Expiring at the predicted arrival made every delayed
-vehicle cancel and re-request, usually into red.
+*A grant lasts until the green ends.* A signal does not withdraw right of way
+from a driver stuck behind the queue — the queue discharges together, and whoever
+is still short of the line when the light changes waits for the next cycle.
+Expiring at the predicted arrival made every delayed vehicle cancel and
+re-request, usually into red.
+
+That deadline is carried in `ReservationGrant.valid_until`, alongside a
+`confirmed_arrival_time` that still means what it means everywhere else: the
+earliest moment the vehicle may enter. Overloading the arrival with the deadline
+— which is how this was first written — parked every granted baseline vehicle
+outside the junction until its own green had expired, because both drivers hold a
+granted vehicle back until its confirmed arrival. The AIM side has no such
+deadline and no such hold, so the delay and throughput figures the study compares
+were measuring the overload as well as Webster's timing.
 
 Together these were the difference between a baseline whose queues never cleared —
 mean delay doubling with every doubling of run length, at a demand Webster's
@@ -733,12 +799,12 @@ policy that never displaces anyone implements none of them. |
 
 | Scenario | Detection | Response |
 |---|---|---|
-| **Late vehicle arrival** | `_check_late_arrival()` compares `sim_time` vs `confirmed_arrival_time` each tick | If delta > 0.5s: send `ReservationCancel`, call `setSpeed(-1)` (return to SUMO model), reset to `IDLE` |
+| **Late vehicle arrival** | `_check_late_arrival()` compares `sim_time` against the grant's deadline each tick — `valid_until` where the controller set one, otherwise `confirmed_arrival_time` + 0.5s | Send `ReservationCancel`, call `setSpeed(-1)` (return to SUMO model), reset to `IDLE`. Only if the release happened: a cancel with nothing to release leaves the vehicle where it was |
 | **Vehicle reaches its destination** | `SumoDriver.vanished_vehicle_ids()`, from `traci.simulation.getArrivedIDList()` | Deregistered and its tiles released. SUMO removes such vehicles itself, so no clearance event will ever arrive — without this they leak into the agent registry and hold tiles for the rest of the run |
 | **Vehicle never inserted** | Absent from the state cache; SUMO defers insertion while its lane is occupied | Skipped each tick until it appears. Subscriptions and commands are deferred to the step SUMO reports it as departed, since a vehicle that is not on the network cannot be addressed |
 | **Ungranted vehicle nearing a junction** | `ISimulationDriver.distance_to_intersection()`, the same measure the request path uses, checked every tick while IDLE or DENIED | Held to a speed it can still stop from, reaching zero at the stop line (§5.5) |
-| **Double reservation race** | `ReservationTable.reserve()` re-checks conflicts inside the lock after policy `evaluate()` | Synthetic `DENY` with `reason=CONFLICT` returned; vehicle brakes and retries |
-| **Tile expiry** | `manager.tick()` each tick, keyed off the simulation clock rather than the loop counter | `release_expired()` purges reservations older than now. Using the loop counter would stop expiring anything from the second scenario of a run onward, once the clock and the counter diverge |
+| **Double reservation race** | `ReservationTable.reserve()` re-checks conflicts inside the lock after policy `evaluate()`, ignoring slots the requester itself holds — a vehicle re-planning its own crossing is not an obstacle to itself | Synthetic `DENY` with `reason=CONFLICT` returned; vehicle brakes and retries. The policy's record of the requester is dropped only if it holds nothing, so a live holder does not lose the priority pre-emption is decided from |
+| **Tile expiry** | `manager.tick()` each tick, keyed off the simulation clock rather than the loop counter, through `TrajectoryPlanner.timestep_at()` | `release_expired()` purges reservations older than now, driven by an index of slots per tick so the cost is what expires rather than what is held. Using the loop counter would stop expiring anything from the second scenario onward; converting the clock with a bare `int(t / tick_duration)` named the wrong tick for roughly 40% of a run, since 0.05 has no exact binary representation |
 | **Protocol state lost on refresh** | — | `WorldStateProvider` carries reservation status across a refresh. The live adapter rebuilds state objects from TraCI every tick; copying only observations would silently reset every vehicle to IDLE, so each would re-request a reservation it already held and be denied by its own grant |
 | **Degenerate planning speed** | Tile occupancy is `length / speed`, which diverges as speed nears zero | Planning uses the speed the vehicle will cross at, not its current crawl, and occupancy is capped. Uncapped this builds millions of tile-time pairs and stalls the run |
 

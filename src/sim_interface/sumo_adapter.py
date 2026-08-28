@@ -45,6 +45,12 @@ _SUBSCRIBED_VARS = (
 ) if SUMO_AVAILABLE else ()
 
 
+# Steps a vehicle may sit unplaced before the adapter gives up on it. SUMO
+# defers insertion while the departure lane is occupied, which at 20 Hz is a
+# matter of a few steps in normal traffic; ten seconds means it is not coming.
+INSERTION_TIMEOUT_STEPS = 200
+
+
 class SumoAdapter(ISimInterface):
     """
     Concrete ISimInterface backed by a live SUMO process over TraCI.
@@ -87,8 +93,14 @@ class SumoAdapter(ISimInterface):
 
         # Per-vehicle caches, all cleared on despawn.
         self._routes: Dict[str, Tuple[str, ...]] = {}
+        # How far along its route each vehicle has been seen, so an edge visited
+        # twice resolves to the leg it is actually on.
+        self._route_position: Dict[str, int] = {}
         self._subscriptions: Dict[str, Dict[int, Any]] = {}
         self._pending_insertion: set[str] = set()
+        # Step each pending vehicle was added on, so one SUMO never manages to
+        # insert can be given up on rather than held for the whole scenario.
+        self._pending_since: Dict[str, int] = {}
         # Every vehicle this adapter has added and not yet removed. Neither of
         # the two sets above answers "does SUMO still know about this vehicle":
         # a vehicle enrolled on this step has already left _pending_insertion
@@ -96,6 +108,7 @@ class SumoAdapter(ISimInterface):
         self._known: set[str] = set()
         self._speed_mode: int = _SPEED_MODE_NO_RIGHT_OF_WAY
         self._junction_ids: set[str] = set()
+        self._step: int = 0
 
     # ------------------------------------------------------------------
     # Connection
@@ -152,8 +165,10 @@ class SumoAdapter(ISimInterface):
                 pass
             self._connected = False
         self._routes.clear()
+        self._route_position.clear()
         self._subscriptions.clear()
         self._pending_insertion.clear()
+        self._pending_since.clear()
         self._known.clear()
 
     @staticmethod
@@ -204,22 +219,39 @@ class SumoAdapter(ISimInterface):
         self._spawn_counter += 1
         route_id = f"{self._route_prefix}{spawn_point_index % self._route_count}"
 
-        traci.vehicle.add(
-            vehID=vehicle_id,
-            routeID=route_id,
-            typeID=blueprint_id or self._vehicle_type,
-            depart="now",
-            departSpeed="max",
-        )
-        self._routes[vehicle_id] = tuple(traci.vehicle.getRoute(vehicle_id))
+        # Wrapped like every other TraCI call in this class. A duplicate id
+        # after a scenario reset, a route missing from routes.rou.xml, or a
+        # vType the file does not declare all raise here — and unwrapped, one of
+        # them took down a whole 24-run sweep, discarding every scenario already
+        # completed because the results are written after the run block.
+        try:
+            traci.vehicle.add(
+                vehID=vehicle_id,
+                routeID=route_id,
+                typeID=blueprint_id or self._vehicle_type,
+                depart="now",
+                departSpeed="max",
+            )
+            self._routes[vehicle_id] = tuple(traci.vehicle.getRoute(vehicle_id))
+        except traci.TraCIException as exc:
+            raise RuntimeError(
+                f"SUMO refused to add vehicle '{vehicle_id}' on route "
+                f"'{route_id}' as type '{blueprint_id or self._vehicle_type}': "
+                f"{exc}"
+            ) from exc
 
         # A vehicle added mid-step is not on the network until SUMO manages to
         # insert it, which can take several steps if its lane is occupied. Until
         # then it cannot be subscribed to or commanded, so both are deferred to
         # the step SUMO reports it as departed.
-        self._pending_insertion.add(vehicle_id)
-        self._known.add(vehicle_id)
+        self._note_pending(vehicle_id)
         return vehicle_id
+
+    def _note_pending(self, vehicle_id: str) -> None:
+        """Record a vehicle as added but not yet on the network."""
+        self._pending_insertion.add(vehicle_id)
+        self._pending_since[vehicle_id] = self._step
+        self._known.add(vehicle_id)
 
     def destroy_vehicle(self, vehicle_id: str) -> None:
         """
@@ -240,6 +272,7 @@ class SumoAdapter(ISimInterface):
         known = vehicle_id in self._known
         was_subscribed = vehicle_id not in self._pending_insertion
         self._routes.pop(vehicle_id, None)
+        self._route_position.pop(vehicle_id, None)
         self._subscriptions.pop(vehicle_id, None)
         self._pending_insertion.discard(vehicle_id)
         self._known.discard(vehicle_id)
@@ -347,6 +380,31 @@ class SumoAdapter(ISimInterface):
             traci.vehicle.subscribe(vehicle_id, list(_SUBSCRIBED_VARS))
             traci.vehicle.setSpeedMode(vehicle_id, self._speed_mode)
             self._pending_insertion.discard(vehicle_id)
+            self._pending_since.pop(vehicle_id, None)
+
+    def abandoned_vehicle_ids(self) -> List[str]:
+        """
+        Vehicles added long enough ago that SUMO is not going to insert them.
+
+        SUMO defers insertion while the departure lane is occupied, which is
+        routine at saturated demand and occasionally permanent. Such a vehicle
+        never reaches the state cache, never completes a route and never appears
+        among the arrived, so nothing else names it: it stayed in this adapter's
+        registries — and in the agent registry and route table with them — for
+        the rest of the scenario, inflating the active vehicle count.
+
+        Reported once, and forgotten here as it is reported.
+        """
+        cutoff = self._step - INSERTION_TIMEOUT_STEPS
+        abandoned = sorted(
+            vehicle_id for vehicle_id, step in self._pending_since.items()
+            if step < cutoff
+        )
+        for vehicle_id in abandoned:
+            self._pending_insertion.discard(vehicle_id)
+            self._pending_since.pop(vehicle_id, None)
+            self._known.discard(vehicle_id)
+        return abandoned
 
     @staticmethod
     def _to_vehicle_state(vehicle_id: str, data: Dict[int, Any]) -> VehicleState:
@@ -442,14 +500,35 @@ class SumoAdapter(ISimInterface):
     def _next_edge_on_route(
         self, vehicle_id: str, current_edge_id: str
     ) -> Optional[str]:
-        """Edge that follows current_edge_id on the vehicle's cached route."""
+        """
+        Edge that follows current_edge_id on the vehicle's cached route.
+
+        Searched forward from where the vehicle was last seen, not from the
+        start. route.index() returns the *first* occurrence, so on a route that
+        revisits an edge — a loop around the ring, a U-turn, a SUMO re-route —
+        it named the successor of the earliest traversal. junction_path then
+        returned the turning curve for a different crossing and the driver
+        reserved tiles for a crossing the vehicle was not making: through
+        unreserved space, while blocking space it never enters.
+        """
         route = self._routes.get(vehicle_id)
         if not route:
             return None
+
+        start = self._route_position.get(vehicle_id, 0)
+        for index in range(start, len(route)):
+            if route[index] == current_edge_id:
+                self._route_position[vehicle_id] = index
+                return route[index + 1] if index + 1 < len(route) else None
+
+        # Behind the last known position: an edge already passed, or one that is
+        # not on the route at all. Fall back to a full scan so a re-route or a
+        # stale position cannot make the lookup fail outright.
         try:
             index = route.index(current_edge_id)
         except ValueError:
             return None
+        self._route_position[vehicle_id] = index
         return route[index + 1] if index + 1 < len(route) else None
 
     # ------------------------------------------------------------------
@@ -457,4 +536,5 @@ class SumoAdapter(ISimInterface):
     # ------------------------------------------------------------------
 
     def tick(self) -> None:
+        self._step += 1
         traci.simulationStep()

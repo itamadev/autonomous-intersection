@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 
 class TileGrid:
@@ -80,16 +80,6 @@ class TileGrid:
         if not (0 <= row < self.rows and 0 <= col < self.cols):
             return None
         return row * self.cols + col
-
-    def neighbours(self, tile_id: int) -> List[int]:
-        """Return adjacent tile IDs (N/S/E/W — no diagonals)."""
-        row, col = self.tile_coords(tile_id)
-        candidates = [(row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1)]
-        return [
-            self.tile_id(r, c)
-            for r, c in candidates
-            if 0 <= r < self.rows and 0 <= c < self.cols
-        ]
 
     def __repr__(self) -> str:
         return f"TileGrid({self.rows}×{self.cols}, {self.total_tiles} tiles)"

@@ -23,6 +23,8 @@ class DataCollector:
         self.cancellations: List[ReservationCancel] = []
         self.throughput_snapshots: List[ThroughputSnapshot] = []
         self.collisions: int = 0
+        # Last gauge reading, so only newly-colliding vehicles are counted.
+        self._previous_collision_gauge: int = 0
         # vehicle_id → sim_time of its first request for the current approach
         self._first_request_times: dict[str, float] = {}
         # Kept aside on grant so a cancellation can hand it back. A vehicle that
@@ -84,12 +86,27 @@ class DataCollector:
         Record how many vehicles are colliding on this step.
 
         The simulator reports a gauge — how many are in collision right now —
-        not an event count. Summing it counted one collision once per step it
-        persisted, so a single crash that took half a second to resolve was
-        reported as ten. The peak is the honest reading from a gauge: the most
-        vehicles ever in collision at one moment.
+        not an event count. Summing the gauge counted one collision once per
+        step it persisted, so a single crash that took half a second to resolve
+        was reported as ten. Taking the peak instead fixed that but reported
+        only the worst single moment: three separate two-vehicle crashes over a
+        run came out as 2, under a field named, exported and summed across
+        repeats as `total_collisions`.
+
+        A crash is counted when the gauge lifts off zero. That is what the name
+        total_collisions means, and what the study's zero-collision claim is
+        about: the number of crashes, not the number of cars in them.
+
+        Summing every rise instead counted vehicles — the gauge is
+        getCollidingVehiclesNumber, so an ordinary two-car crash added 2, and
+        three separate crashes reported 6 under a field exported as a count of
+        collisions and summed across repeats. A crash that grows as more
+        vehicles pile into it is still the one crash.
         """
-        self.collisions = max(self.collisions, count)
+        was_clear = self._previous_collision_gauge == 0
+        self._previous_collision_gauge = count
+        if count > 0 and was_clear:
+            self.collisions += 1
 
     def notify_throughput(self, intersection_id: str, sim_time: float, vpm: float) -> None:
         self.throughput_snapshots.append(ThroughputSnapshot(
@@ -104,5 +121,6 @@ class DataCollector:
         self.cancellations.clear()
         self.throughput_snapshots.clear()
         self.collisions = 0
+        self._previous_collision_gauge = 0
         self._granted_request_times.clear()
         self._first_request_times.clear()

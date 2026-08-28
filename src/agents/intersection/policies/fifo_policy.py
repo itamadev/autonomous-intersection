@@ -4,7 +4,10 @@ from src.agents.intersection.i_scheduling_policy import ISchedulingPolicy
 from src.agents.intersection.conflict_detector import ConflictDetector
 from src.protocol.deny_reason import DenyReason
 from src.protocol.reservation_deny import ReservationDeny
-from src.protocol.reservation_grant import ReservationGrant
+from src.protocol.reservation_grant import (
+    ReservationGrant,
+    flat_speed_profile,
+)
 from src.protocol.reservation_request import ReservationRequest
 from src.state.reservation_table import ReservationTable
 
@@ -25,8 +28,8 @@ class FIFOPolicy(ISchedulingPolicy):
     ) -> None:
         """
         Args:
-            retry_buffer_seconds: How far past a vehicle's requested arrival to
-                                  put its retry window when the slot is taken.
+            retry_buffer_seconds: How long a refused vehicle waits before it
+                                  asks again.
                                   Configurable because it trades responsiveness
                                   against request churn.
         """
@@ -44,21 +47,23 @@ class FIFOPolicy(ISchedulingPolicy):
         current_time: float,
     ) -> Union[ReservationGrant, ReservationDeny]:
 
-        conflict = self._detector.find_first_conflict(request.trajectory, table)
+        conflict = self._detector.find_first_conflict(
+            request.trajectory, table, ignore_vehicle_id=request.vehicle_id
+        )
 
         if conflict is None:
-            # Build a flat speed profile: maintain arrival speed through intersection
-            speed_profile = [request.speed] * len(request.trajectory)
             return ReservationGrant(
                 vehicle_id=request.vehicle_id,
                 request_id=request.request_id,
                 confirmed_arrival_time=request.arrival_time,
-                speed_profile=speed_profile,
+                speed_profile=flat_speed_profile(
+                    request.speed, request.trajectory, request.arrival_timestep
+                ),
                 reserved_tiles=request.trajectory,
             )
 
-        conflicting_pair, blocking_vehicle = conflict
-        earliest_retry = request.arrival_time + self._retry_buffer_seconds
+        # Measured from now, not from the predicted arrival: see PriorityPolicy.
+        earliest_retry = current_time + self._retry_buffer_seconds
         return ReservationDeny(
             vehicle_id=request.vehicle_id,
             request_id=request.request_id,

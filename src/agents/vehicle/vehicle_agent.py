@@ -73,6 +73,9 @@ class VehicleAgent:
         self._target_manager: Optional[IntersectionManager] = None
         self._pending_request_id: Optional[str] = None
         self._was_in_junction: bool = False
+        # Whether a manager has been told. Separate from _was_in_junction so
+        # a commitment missed for want of a manager can still be reported.
+        self._committed: bool = False
         self._cancel_observer: Optional[Callable[[ReservationCancel], None]] = None
 
     # ------------------------------------------------------------------
@@ -85,10 +88,6 @@ class VehicleAgent:
 
         if state.reservation_status == ReservationStatus.IDLE:
             self._handle_idle(state, sim_time)
-
-        elif state.reservation_status == ReservationStatus.REQUESTING:
-            # Waiting for a response — nothing to do until manager responds
-            self._check_late_arrival(state, sim_time)
 
         elif state.reservation_status == ReservationStatus.GRANTED:
             self._follow_grant(state, sim_time)
@@ -125,11 +124,21 @@ class VehicleAgent:
         vehicle from stopping: two vehicles in one space, the exact hazard the
         commitment rule exists to prevent.
         """
-        if not state.is_in_junction or self._was_in_junction:
+        if not state.is_in_junction:
             return
+
+        # Entering is one fact; telling the manager is another, and they are
+        # tracked separately because they can happen on different ticks. Setting
+        # the latch and returning early meant a vehicle that reached the junction
+        # while no manager was attached — the route completed, or _check_cleared
+        # having just cleared it — could never be marked committed, and no later
+        # tick could recover. A pre-empting policy then saw it as displaceable
+        # while on_preempted exempted it from stopping, because the latch was set.
         self._was_in_junction = True
-        if self._target_manager is not None:
-            self._target_manager.mark_committed(self.vehicle_id)
+        if self._committed or self._target_manager is None:
+            return
+        self._committed = True
+        self._target_manager.mark_committed(self.vehicle_id)
 
     # ------------------------------------------------------------------
     # State handlers
@@ -183,7 +192,7 @@ class VehicleAgent:
             return
 
         elapsed = sim_time - self._current_grant.confirmed_arrival_time
-        index = int(elapsed / self._tick_duration)
+        index = self._planner.timestep_at(elapsed)
         index = max(0, min(index, len(profile) - 1))
         self._controller.set_target_speed(self.vehicle_id, profile[index])
 
@@ -253,6 +262,12 @@ class VehicleAgent:
         Traffic ahead can hold a vehicle back past the time it promised to be in
         the junction. Holding tiles it cannot use would block other vehicles, so
         the reservation is released and the approach restarts from IDLE.
+
+        The deadline comes from the grant when the controller states one. A
+        reservation policy times a grant to this vehicle's own kinematics, so
+        drifting off that prediction by more than the tolerance means the plan
+        is void; a fixed signal instead gives the whole queue until its green
+        ends, and a vehicle a few seconds behind is still entitled to cross.
         """
         if self._current_grant is None or self._target_manager is None:
             return
@@ -260,10 +275,22 @@ class VehicleAgent:
         delta = sim_time - self._current_grant.confirmed_arrival_time
         state.late_arrival_delta = delta
 
-        if delta > self._late_arrival_threshold_s and not state.is_in_junction:
-            self.send_cancel(self._target_manager, reason="late_arrival")
+        if sim_time <= self._grant_deadline(self._current_grant) or state.is_in_junction:
+            return
+
+        # Only give up the slot if the release actually happened. send_cancel is
+        # a no-op when there is nothing to cancel, and returning to IDLE anyway
+        # let the vehicle re-request while its own tiles were still reserved
+        # under its id — a request it could then never satisfy.
+        if self.send_cancel(self._target_manager, reason="late_arrival"):
             state.reservation_status = ReservationStatus.IDLE
             self._sim.release_speed_control(self.vehicle_id)
+
+    def _grant_deadline(self, grant: ReservationGrant) -> float:
+        """Latest simulation time a grant may still be used at."""
+        if grant.valid_until is not None:
+            return grant.valid_until
+        return grant.confirmed_arrival_time + self._late_arrival_threshold_s
 
     def _check_cleared(self, state: VehicleState) -> None:
         """
@@ -280,6 +307,7 @@ class VehicleAgent:
             return          # not yet entered — still approaching under its grant
 
         self._was_in_junction = False
+        self._committed = False
         self._current_grant = None
         self._pending_request_id = None
         self._sim.release_speed_control(self.vehicle_id)
@@ -291,10 +319,6 @@ class VehicleAgent:
             self._target_manager = None
 
         state.reservation_status = ReservationStatus.IDLE
-
-    @property
-    def _tick_duration(self) -> float:
-        return self._planner.tick_duration
 
     # ------------------------------------------------------------------
     # Protocol callbacks (called by IntersectionManager responses)
@@ -361,21 +385,52 @@ class VehicleAgent:
         if self._was_in_junction or state.is_in_junction:
             return
 
+        # Announced, not just dropped. The observer is what reopens the
+        # vehicle's negotiation clock: without it the seconds already spent
+        # waiting were discarded, the re-request started a fresh wait from
+        # scratch, and the displacement was never counted as a cancellation.
+        # The tiles are already gone — the manager released them to make the
+        # displacing grant — so there is nothing to ask it to release, only
+        # something to report.
+        if self._cancel_observer is not None and (
+            self._current_grant is not None or self._pending_request_id
+        ):
+            self._cancel_observer(ReservationCancel(
+                vehicle_id=self.vehicle_id,
+                request_id=self._pending_request_id
+                or (self._current_grant.request_id if self._current_grant else "")
+                or "",
+                reason="preempted",
+            ))
+
         self._current_grant = None
         self._current_deny = None
         self._pending_request_id = None
         state.reservation_status = ReservationStatus.IDLE
         self._hold_at_stop_line(state)
 
-    def send_cancel(self, manager: IntersectionManager, reason: str = "") -> None:
-        if self._pending_request_id:
-            cancel = ReservationCancel(
-                vehicle_id=self.vehicle_id,
-                request_id=self._pending_request_id,
-                reason=reason,
-            )
-            manager.handle_cancel(cancel)
-            if self._cancel_observer is not None:
-                self._cancel_observer(cancel)
-            self._pending_request_id = None
-            self._current_grant = None
+    def send_cancel(self, manager: IntersectionManager, reason: str = "") -> bool:
+        """
+        Give up the current reservation. Returns whether there was one to give up.
+
+        Gated on holding a grant, not on holding a request id. Tiles are keyed
+        by vehicle id in the reservation table, so the release never needed the
+        request id — and gating on it meant a grant carrying an empty id was
+        silently never released, while the caller moved the vehicle back to IDLE
+        anyway and let it re-request over slots still reserved under its own name.
+        """
+        if self._current_grant is None and not self._pending_request_id:
+            return False
+
+        granted_id = self._current_grant.request_id if self._current_grant else None
+        cancel = ReservationCancel(
+            vehicle_id=self.vehicle_id,
+            request_id=self._pending_request_id or granted_id or "",
+            reason=reason,
+        )
+        manager.handle_cancel(cancel)
+        if self._cancel_observer is not None:
+            self._cancel_observer(cancel)
+        self._pending_request_id = None
+        self._current_grant = None
+        return True

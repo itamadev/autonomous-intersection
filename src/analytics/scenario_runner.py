@@ -8,9 +8,11 @@ from src.analytics.scenario_metrics import ScenarioMetrics
 from src.analytics.scenario_summary import ScenarioSummary
 from src.analytics.mock_driver import MockDriver
 from src.analytics.simulation_driver import ISimulationDriver
+from src.analytics.spawn_config import SpawnConfig
 from src.analytics.vehicle_spawner import VehicleSpawner
 from src.sim_interface.i_sim_interface import ISimInterface
 from src.sim_interface.world_state_provider import WorldStateProvider
+from src.agents.intersection.intersection_manager import IntersectionManager
 from src.network.intersection_network import IntersectionNetwork
 from src.agents.vehicle.vehicle_agent import VehicleAgent
 from src.agents.vehicle.trajectory_planner import TrajectoryPlanner
@@ -20,6 +22,10 @@ from src.protocol.reservation_grant import ReservationGrant
 from src.protocol.reservation_request import ReservationRequest
 from src.protocol.vehicle_priority import VehiclePriority
 from src.state.tile_grid import TileGrid
+from src.state.vehicle_dimensions import (
+    DEFAULT_VEHICLE_LENGTH_M,
+    DEFAULT_VEHICLE_WIDTH_M,
+)
 from src.state.traffic_volume_config import TrafficVolumeConfig
 from src.state.reservation_status import ReservationStatus
 from src.state.vehicle_state import VehicleState
@@ -37,6 +43,15 @@ THROUGHPUT_INTERVAL_TICKS = 200  # record throughput every 10s at 20 ticks/s
 DEFAULT_APPROACH_DISTANCE_M = 50.0   # request sent when within this distance
 DEFAULT_SPEED_MS = 8.0               # m/s (~29 km/h)
 DEFAULT_LATE_ARRIVAL_THRESHOLD_S = 0.5
+
+# Slack, in metres, on the approach test. The mock places every vehicle at
+# exactly the approach distance — a fresh one from its spawn coordinates, a
+# cleared one from MockDriver's offset — so a strict comparison passes only by
+# an exact-zero margin. A geometry that makes the offset inexact by one part in
+# 10^16 would then refuse every vehicle in the run, and a run where nobody asks
+# reports zeros throughout. A micron is far below any distance that means
+# anything here.
+_APPROACH_TOLERANCE_M = 1e-6
 
 
 class ScenarioRunner:
@@ -84,6 +99,7 @@ class ScenarioRunner:
         late_arrival_threshold_s: float = DEFAULT_LATE_ARRIVAL_THRESHOLD_S,
         density_spawn_rates: Optional[Dict[TrafficDensity, float]] = None,
         emergency_share: float = 0.0,
+        spawn_configs: Optional[List[SpawnConfig]] = None,
     ) -> None:
         """
         Args:
@@ -106,6 +122,10 @@ class ScenarioRunner:
                                  cancellation rule cannot disagree.
             density_spawn_rates: Arrival rate per density level, vehicles per
                                  second. Defaults to the standard sweep.
+            spawn_configs:       Origin/destination blueprints vehicles are drawn
+                                 from. Held here as well as passed to the spawner
+                                 because the demand reaching one junction is
+                                 derived from them.
         """
         self._sim = sim
         self._network = network
@@ -119,6 +139,9 @@ class ScenarioRunner:
         self._late_arrival_threshold_s = late_arrival_threshold_s
         self._density_spawn_rates = density_spawn_rates or dict(DENSITY_SPAWN_RATES)
         self._emergency_share = emergency_share
+        self._spawn_configs = list(
+            spawn_configs or VehicleSpawner.DEFAULT_SPAWN_CONFIGS
+        )
 
         self._collector = DataCollector()
         self._aggregator = MetricsAggregator()
@@ -130,8 +153,13 @@ class ScenarioRunner:
         self._vehicle_priority: Dict[str, VehiclePriority] = {}
         self._intersection_cleared_counts: Dict[str, int] = {}
         self._unplannable_requests: int = 0
+        self._requests_sent: int = 0
+        self._failed_spawns: int = 0
+        self._last_spawn_failure: str = ""
         self._spawner: Optional[VehicleSpawner] = None
-        self._controller = SpeedController(sim)
+        # The same speed the crossings are planned for, so the stop-line
+        # ceiling can never command more than the vehicle is planned to do.
+        self._controller = SpeedController(sim, cruise_speed_ms=default_speed_ms)
         self._driver = driver or MockDriver(
             network=network,
             tile_grid=self._tile_grid,
@@ -139,6 +167,7 @@ class ScenarioRunner:
                 self._tile_grid, 1.0 / tick_rate,
                 arrival_tolerance_s=late_arrival_threshold_s,
             ),
+            approach_distance_m=approach_distance_m,
         )
         # Taken from the driver, never built alongside it. The agents plan
         # trajectories with this planner and the runner derives the timestep it
@@ -257,7 +286,7 @@ class ScenarioRunner:
             # two only coincide while the clock starts at zero — in the second
             # and later scenarios of a run the loop counter restarts and would
             # stop expiring anything.
-            self._network.tick(int(sim_time / self._planner.tick_duration))
+            self._network.tick(self._planner.timestep_at(sim_time))
             self._maybe_record_throughput(tick, sim_time)
             self._sim.tick()
             # Read collisions straight after the step that could have caused one.
@@ -274,6 +303,25 @@ class ScenarioRunner:
                   f"planned in {scenario_name}/{policy_name} — those vehicles "
                   f"held at the stop line without ever asking. Check that the "
                   f"tile grid covers the junction box.")
+
+        if self._failed_spawns:
+            print(f"[runner] {self._failed_spawns} vehicles could not be spawned "
+                  f"in {scenario_name}/{policy_name}, so the demand this run saw "
+                  f"was lower than the one it is filed under. Last failure: "
+                  f"{self._last_spawn_failure}")
+
+        if not self._requests_sent:
+            # A run where nobody asked reports zeros throughout — no grants, no
+            # denials, a zero mean wait — and a zero mean wait is indistinguishable
+            # on a plot from a controller that never made anyone wait. The mock
+            # places vehicles at a fixed approach distance and has no motion of
+            # its own, so an approach_distance_m below that produces exactly this
+            # and used to produce it in complete silence.
+            print(f"[runner] no reservation request was sent in "
+                  f"{scenario_name}/{policy_name}. Every metric for this run is "
+                  f"zero because nothing was ever asked, not because nothing had "
+                  f"to wait. Check approach_distance_m ({self._approach_distance_m} m) "
+                  f"against where vehicles are placed.")
 
         metrics = self._aggregator.aggregate(self._collector, scenario_name, policy_name)
         self._results.append(metrics)
@@ -397,13 +445,72 @@ class ScenarioRunner:
 
     def spawn_rate_for(self, density: TrafficDensity) -> float:
         """
-        Arrival rate this runner uses for a density level, vehicles per second.
+        Rate vehicles enter the *network* at for a density level, per second.
 
         Exposed so a baseline controller is calibrated to the demand actually
         being run. Reading the module default instead would time the signal for
         one demand while the simulation ran at another.
+
+        This is the whole network's rate. A controller that models one junction
+        wants junction_arrival_rate_for() instead.
         """
         return self._density_spawn_rates[density]
+
+    def demand_by_scenario(self) -> Dict[str, float]:
+        """
+        Vehicles per hour behind each density label, as this runner ran them.
+
+        Exposed for the figures, whose axis labels used to carry the shipped
+        200/500/900/1200 whatever the configuration said. A run reconfigured to
+        1500 veh/hr was plotted as "Heavy / 900 veh/hr", and the figures are
+        what the report cites.
+        """
+        return {
+            density.name.capitalize(): rate * 3600.0
+            for density, rate in self._density_spawn_rates.items()
+        }
+
+    @property
+    def junction_demand_ratio(self) -> float:
+        """
+        Share of the network-wide spawn rate that arrives at any one junction.
+
+        Each spawned vehicle visits as many junctions as its route is long, and
+        those visits are spread over every junction in the network, so the ratio
+        is mean route length divided by junction count. On the shipped ring
+        every route is two junctions long across four junctions, giving 0.5.
+
+        Computed from the spawn blueprints and the topology, so it holds for any
+        network the runner is given rather than being a constant for this one.
+        """
+        junctions = len(self._network.intersection_ids())
+        if not junctions or not self._spawn_configs:
+            return 1.0
+        visits = [
+            len(self._network.route_between(
+                config.spawn_x, config.spawn_y, config.dest_x, config.dest_y
+            ))
+            for config in self._spawn_configs
+        ]
+        travelled = [count for count in visits if count]
+        if not travelled:
+            return 1.0
+        return (sum(travelled) / len(travelled)) / junctions
+
+    def junction_arrival_rate(self, spawn_rate: float) -> float:
+        """Vehicles per second reaching one junction, from a network-wide rate."""
+        return spawn_rate * self.junction_demand_ratio
+
+    def junction_arrival_rate_for(self, density: TrafficDensity) -> float:
+        """
+        Demand one junction sees at a density level, vehicles per second.
+
+        What a signal has to be timed for. Webster's formula describes a single
+        junction, so feeding it the network-wide rate sizes the cycle for every
+        vehicle in the simulation rather than for the ones that reach the
+        junction being modelled — on the shipped ring, for twice the traffic.
+        """
+        return self.junction_arrival_rate(self._density_spawn_rates[density])
 
     @property
     def network(self) -> IntersectionNetwork:
@@ -450,7 +557,14 @@ class ScenarioRunner:
 
         self._collector.reset()
         self._unplannable_requests = 0
+        self._requests_sent = 0
+        self._failed_spawns = 0
+        self._last_spawn_failure = ""
         self._vehicle_priority.clear()
+        # The driver keeps per-vehicle records of its own — crossings in
+        # progress — and nothing else empties them, so without this they
+        # accumulate every vehicle of every scenario for the life of the process.
+        self._driver.reset()
         # Managers carry grant/deny counters and a table of live reservations.
         # Left alone they accumulate across every scenario in the process, so
         # denial_rate and the network repr report lifetime totals rather than
@@ -468,6 +582,7 @@ class ScenarioRunner:
             self._spawner = VehicleSpawner(
                 spawn_rate=spawn_rate,
                 sim=self._sim,
+                spawn_configs=self._spawn_configs,
                 seed=run_seed,
                 start_time=start_time,
                 emergency_share=self._emergency_share,
@@ -489,7 +604,17 @@ class ScenarioRunner:
         cache on the next tick (after the next refresh()).
         """
         assert self._spawner is not None
-        result = self._spawner.check_spawn(sim_time)
+        try:
+            result = self._spawner.check_spawn(sim_time)
+        except RuntimeError as exc:
+            # One vehicle the simulator would not insert. Counted and reported
+            # at the end of the run rather than allowed to escape: unhandled, it
+            # unwound through _run into main(), which catches only ConfigError
+            # around the run block, so a 24-run sweep died mid-way and every
+            # completed scenario was discarded unwritten.
+            self._failed_spawns += 1
+            self._last_spawn_failure = str(exc)
+            return
         if result is None:
             return
 
@@ -559,7 +684,9 @@ class ScenarioRunner:
             iid_before = route.current_intersection_id if route else None
 
             # Drive reservation protocol for IDLE / DENIED states
-            self._maybe_send_request(vehicle_id, agent, state, sim_time, handler)
+            asked = self._maybe_send_request(
+                vehicle_id, agent, state, sim_time, handler
+            )
 
             # Tell displaced vehicles at once, not at the end of the tick. A
             # vehicle displaced while still approaching is then still
@@ -568,9 +695,12 @@ class ScenarioRunner:
             # into the junction, where on_preempted correctly exempts it from
             # stopping — so it crossed on tiles that now belonged to someone
             # else. The displacement was sound; only its delivery was late.
-            self._notify_preempted_vehicles()
+            # Only a request can displace anyone, so only a tick that made one
+            # has anything to deliver.
+            if asked is not None:
+                self._notify_preempted_vehicles(asked)
 
-            # Delegate GRANTED / CLEARING / REQUESTING to the agent FSM
+            # Delegate GRANTED / DENIED / CLEARING to the agent FSM
             agent.tick(state, sim_time)
 
             self._driver.after_agent_tick(vehicle_id, state, iid_before)
@@ -596,16 +726,20 @@ class ScenarioRunner:
                 state.reservation_status = ReservationStatus.IDLE
                 self._driver.after_clearance(vehicle_id, state, route_now)
 
-        self._notify_preempted_vehicles()
-
-    def _notify_preempted_vehicles(self) -> None:
+    def _notify_preempted_vehicles(self, manager: IntersectionManager) -> None:
         """
-        Tell every vehicle whose reservation was taken over this tick.
+        Tell every vehicle whose reservation this manager just took over.
 
-        Delivered after all agents have ticked so a vehicle displaced part-way
-        through the loop is not left holding a grant for the rest of it.
+        Called immediately after a request, because a request is the only thing
+        that can displace anyone: a vehicle displaced part-way through the agent
+        loop must not be left holding a grant for the rest of it.
+
+        The manager is required. It was optional, with None meaning 'drain the
+        whole network' — and the caller passes None for every agent that did not
+        request, which is most of them, so the sweep ran 2480 times against 17
+        real drains over a 30 s run.
         """
-        for vehicle_id in self._network.drain_preemptions():
+        for vehicle_id in manager.drain_preemptions():
             agent = self._agents.get(vehicle_id)
             if agent is None:
                 continue
@@ -621,7 +755,7 @@ class ScenarioRunner:
         state: VehicleState,
         sim_time: float,
         handler: RequestHandler,
-    ) -> None:
+    ) -> Optional[IntersectionManager]:
         """
         Send a ReservationRequest if the vehicle is within the approach distance
         of its current target intersection and is in IDLE or DENIED state.
@@ -631,23 +765,26 @@ class ScenarioRunner:
           - DataCollector.notify_grant() / notify_deny()
 
         No modifications to IntersectionNetwork or IntersectionManager needed.
+
+        Returns the manager the request went to, or None if none was sent — the
+        only manager that can have displaced anyone this tick.
         """
         # IDLE only. A denied vehicle stays DENIED until its own retry window
         # opens, at which point VehicleAgent._handle_denial() returns it to IDLE
         # and this fires again. Requesting on DENIED as well would re-ask every
         # tick and ignore earliest_retry_time entirely.
         if state.reservation_status is not ReservationStatus.IDLE:
-            return
+            return None
 
         manager = self._network.current_manager_for(vehicle_id)
         if manager is None:
-            return
+            return None
 
         dist = self._driver.distance_to_intersection(
             vehicle_id, state, manager.intersection_id
         )
-        if dist is None or dist > self._approach_distance_m:
-            return
+        if dist is None or not self._within_approach(dist):
+            return None
 
         # Plan for the speed the vehicle will be doing when it crosses, not the
         # speed it happens to be doing now. A vehicle queued at a stop line is
@@ -667,13 +804,15 @@ class ScenarioRunner:
             # the whole run while the scenario reports no denials and no reason
             # for the queue behind it.
             self._unplannable_requests += 1
-            return
+            return None
 
+        arrival_time = self._driver.arrival_time(state, sim_time, dist, speed)
         request = ReservationRequest(
             vehicle_id=vehicle_id,
-            length=4.5,
-            width=2.0,
-            arrival_time=self._driver.arrival_time(state, sim_time, dist, speed),
+            length=DEFAULT_VEHICLE_LENGTH_M,
+            width=DEFAULT_VEHICLE_WIDTH_M,
+            arrival_time=arrival_time,
+            arrival_timestep=self._planner.timestep_at(arrival_time),
             speed=speed,
             trajectory=trajectory,
             approach_id=state.road_id,
@@ -688,6 +827,7 @@ class ScenarioRunner:
         # for a vehicle's first junction.
         agent.set_target_manager(manager)
 
+        self._requests_sent += 1
         self._collector.notify_request(request.vehicle_id, sim_time)
         result = handler(request, sim_time)
 
@@ -701,9 +841,15 @@ class ScenarioRunner:
             agent.on_deny(result)
             state.reservation_status = ReservationStatus.DENIED
 
+        return manager
+
     # ------------------------------------------------------------------
     # Internal: despawn
     # ------------------------------------------------------------------
+
+    def _within_approach(self, distance_m: float) -> bool:
+        """Whether a vehicle is close enough to the junction ahead to request."""
+        return distance_m <= self._approach_distance_m + _APPROACH_TOLERANCE_M
 
     def _despawn_completed_vehicles(self) -> None:
         """
@@ -731,6 +877,7 @@ class ScenarioRunner:
             self._network.deregister_vehicle(vehicle_id)
             self._sim.destroy_vehicle(vehicle_id)
             self._vehicle_priority.pop(vehicle_id, None)
+            self._driver.forget(vehicle_id)
             del self._agents[vehicle_id]
 
     # ------------------------------------------------------------------
@@ -882,7 +1029,10 @@ def _assemble_runner(
     driver: ISimulationDriver = (
         SumoDriver(sim=sim, network=network, tile_grid=tile_grid, planner=planner)
         if use_sumo
-        else MockDriver(network=network, tile_grid=tile_grid, planner=planner)
+        else MockDriver(
+            network=network, tile_grid=tile_grid, planner=planner,
+            approach_distance_m=config.approach_distance_m,
+        )
     )
 
     rates = {

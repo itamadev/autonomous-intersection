@@ -20,6 +20,27 @@ _KNOWN_SECTIONS = {
     "vehicle", "scenario", "traffic_volume_csv", "network",
 }
 
+# Keys each section understands. A typo one level down is exactly as damaging as
+# one at the top — the run uses the default while the author believes their
+# setting took effect — and for a long time only the top level was checked.
+#
+# Sections whose keys are open-ended are absent: 'scenario.densities' is keyed by
+# level name and 'network' by structure, both validated by their own rules.
+_KNOWN_KEYS: Dict[str, set] = {
+    "simulation": {"tick_rate"},
+    "sumo": {"config_file", "net_file", "gui"},
+    "tile_grid": {"rows", "cols", "tile_size_m"},
+    "scheduling": {"policy", "retry_buffer_seconds", "late_arrival_threshold"},
+    "vehicle": {"approach_distance_m", "default_speed_ms", "emergency_share"},
+    "scenario": {"duration_seconds", "densities"},
+}
+
+# Keys the mock topology understands, checked the same way. Left out of
+# _KNOWN_KEYS because these live one level deeper, inside two lists.
+_KNOWN_NETWORK_KEYS = {"intersections", "roads"}
+_KNOWN_INTERSECTION_KEYS = {"id", "x", "y", "lane_count"}
+_KNOWN_ROAD_KEYS = {"from", "to", "length_m", "speed_limit_ms"}
+
 # Settings a command-line flag may replace, mapped to where they live in the
 # file. Overrides go through the same validation as file values, so a flag can
 # be rejected for exactly the reasons a file entry can.
@@ -36,7 +57,12 @@ _DEFAULTS: Dict[str, Any] = {
     "tick_rate": 20,
     "rows": 10,
     "cols": 10,
-    "tile_size_m": 1.5,
+    # 10 x 2.2m spans 22m, which covers the 20.8m junction box netconvert
+    # generates. The same figure as TileGrid's own default and as the shipped
+    # YAML: a smaller grid is worse than a coarse one, because plan_from_path
+    # drops the samples that fall outside it and those parts of a crossing are
+    # then never reserved at all.
+    "tile_size_m": 2.2,
     "duration_seconds": 300,
     "config_file": "sumo/simulation.sumocfg",
     "net_file": "sumo/network.net.xml",
@@ -97,6 +123,7 @@ class SimulationConfig:
             )
 
         self._warn_unknown_sections()
+        self._warn_unknown_keys()
         self._validate()
 
         if self._problems:
@@ -138,14 +165,37 @@ class SimulationConfig:
     def _warn_unknown_sections(self) -> None:
         for key in self._raw:
             if key not in _KNOWN_SECTIONS:
-                closest = self._closest_known(str(key))
+                closest = self._closest(str(key), _KNOWN_SECTIONS)
                 suggestion = f" (did you mean '{closest}'?)" if closest else ""
                 self._problems.append(f"unknown top-level section '{key}'{suggestion}")
 
+    def _warn_unknown_keys(self) -> None:
+        """
+        Reject a mistyped setting inside a known section.
+
+        The same reasoning as _warn_unknown_sections, applied one level down,
+        where it was missing: `vehicle.aproach_distance_m` validated cleanly and
+        the run used the 50 m default while the author believed they had set 60.
+        A silently ignored setting is the worst outcome this class can produce,
+        because the results are filed under a configuration that never ran.
+        """
+        for section, known in _KNOWN_KEYS.items():
+            value = self._raw.get(section)
+            if not isinstance(value, dict):
+                continue        # absent, or already reported by _section()
+            for key in value:
+                if key in known:
+                    continue
+                closest = self._closest(str(key), known)
+                suggestion = f" (did you mean '{closest}'?)" if closest else ""
+                self._problems.append(
+                    f"unknown setting '{section}.{key}'{suggestion}"
+                )
+
     @staticmethod
-    def _closest_known(key: str) -> Optional[str]:
-        """Nearest known section name, for a typo hint. None if nothing is close."""
-        matches = difflib.get_close_matches(key, sorted(_KNOWN_SECTIONS), n=1, cutoff=0.6)
+    def _closest(key: str, known: set) -> Optional[str]:
+        """Nearest known name, for a typo hint. None if nothing is close."""
+        matches = difflib.get_close_matches(key, sorted(known), n=1, cutoff=0.6)
         return matches[0] if matches else None
 
     def _validate(self) -> None:
@@ -312,8 +362,25 @@ class SimulationConfig:
             )
             return
 
+        self._reject_unknown(network, _KNOWN_NETWORK_KEYS, "network")
         ids = self._validate_intersections(network.get("intersections"))
         self._validate_roads(network.get("roads"), ids)
+
+    def _reject_unknown(self, entry: dict, known: set, label: str) -> None:
+        """
+        Report any key outside the known set, with a suggestion.
+
+        The network section used to be exempt, so a mistyped 'roads' was
+        silently dropped: the topology loaded with its nodes and no edges, every
+        route came back empty, and the run reported near-zeros with no hint that
+        the road network had been discarded.
+        """
+        for key in entry:
+            if key in known:
+                continue
+            closest = self._closest(str(key), known)
+            suggestion = f" (did you mean '{closest}'?)" if closest else ""
+            self._problems.append(f"unknown setting '{label}.{key}'{suggestion}")
 
     def _validate_intersections(self, entries: Any) -> set:
         ids: set = set()
@@ -331,6 +398,7 @@ class SimulationConfig:
                 self._problems.append(f"'{label}' must be a mapping, "
                                       f"found {type(entry).__name__}")
                 continue
+            self._reject_unknown(entry, _KNOWN_INTERSECTION_KEYS, label)
             identifier = entry.get("id")
             if not isinstance(identifier, str) or not identifier:
                 self._problems.append(f"'{label}.id' must be a non-empty name")
@@ -363,6 +431,7 @@ class SimulationConfig:
                 self._problems.append(f"'{label}' must be a mapping, "
                                       f"found {type(entry).__name__}")
                 continue
+            self._reject_unknown(entry, _KNOWN_ROAD_KEYS, label)
 
             for end in ("from", "to"):
                 target = entry.get(end)

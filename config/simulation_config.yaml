@@ -16,7 +16,7 @@ tile_grid:
 
 scheduling:
   policy: "fifo"          # options: fifo | priority
-  retry_buffer_seconds: 1.0
+  retry_buffer_seconds: 1.0   # how long a refused vehicle waits before re-asking
   late_arrival_threshold: 0.5
 
 vehicle:

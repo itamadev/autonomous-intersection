@@ -52,10 +52,11 @@ def test_grant_contains_correct_speed_profile(policy):
 
 
 def test_deny_gives_retry_time(policy):
+    """The window opens a buffer after the refusal, not after the arrival."""
     table = ReservationTable()
     trajectory = [TileTimePair(tile_id=5, timestep=20)]
     table.reserve("vehicle_X", trajectory)
     request = make_request("vehicle_B", trajectory)
     result = policy.evaluate(request, table, current_time=9.0)
     assert isinstance(result, ReservationDeny)
-    assert result.earliest_retry_time > request.arrival_time
+    assert result.earliest_retry_time == pytest.approx(10.0)

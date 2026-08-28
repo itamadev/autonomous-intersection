@@ -250,7 +250,7 @@ approach), `ReservationGrant` (confirmed arrival, speed profile, reserved tiles)
 
 | Component | Responsibility |
 |---|---|
-| `VehicleAgent` | Five-state FSM: IDLE → REQUESTING → GRANTED/DENIED → CLEARING → IDLE. Also enforces the stop line |
+| `VehicleAgent` | Four-state FSM: IDLE → GRANTED/DENIED → CLEARING → IDLE. Also enforces the stop line. There is no pending state: a manager answers within the tick the request is made |
 | `TrajectoryPlanner` | Sweeps the real path through a junction into tile-time pairs, inflated by the vehicle's width plus a safety margin |
 | `SpeedController` | Translates speed intent into simulator commands, including the braking law that enforces the stop line |
 | `IntersectionManager` | Accepts requests, delegates to the policy, atomically reserves tiles |

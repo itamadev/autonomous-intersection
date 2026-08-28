@@ -43,6 +43,10 @@ DENSITY_DEMAND: Dict[str, int] = {
 AIM_LABEL = "AIM (reservation)"
 BASELINE_LABEL = "Fixed signal (Webster)"
 
+# Policy name the baseline runs are filed under, which is what identifies every
+# other series as the controller under test.
+BASELINE_POLICY = "Webster"
+
 _BAR_WIDTH = 0.34
 _BAR_GAP = 0.02          # surface gap between the two bars of a pair
 
@@ -103,6 +107,23 @@ def _collect(exporter, metric: str) -> Dict[str, _Series]:
     return {policy: _Series(values) for policy, values in by_policy.items()}
 
 
+def _aim_series(
+    series: Dict[str, _Series], aim_policy: Optional[str]
+) -> Optional[_Series]:
+    """
+    The series for the controller under test.
+
+    Looked up by name when the caller knows it, which main.py does — it chose
+    the label. Falling back to "whatever is not the baseline" keeps a caller
+    that does not know honest: the figures used to ask for the literal name
+    "FIFO", so `--policy priority --plots` silently wrote nothing at all.
+    """
+    if aim_policy is not None:
+        return series.get(aim_policy)
+    candidates = [name for name in series if name != BASELINE_POLICY]
+    return series[candidates[0]] if len(candidates) == 1 else None
+
+
 def _style_axes(ax, ylabel: str) -> None:
     """Recessive chrome: horizontal hairline grid, no box, muted tick labels."""
     ax.set_facecolor(SURFACE)
@@ -145,9 +166,21 @@ def _add_legend(ax) -> None:
         text.set_color(INK_SECONDARY)
 
 
-def _x_labels(scenarios: Sequence[str]) -> List[str]:
+def _x_labels(
+    scenarios: Sequence[str], demand: Optional[Dict[str, float]] = None
+) -> List[str]:
+    """
+    Density name over the demand behind it.
+
+    The demand is passed in rather than looked up, because scenario.densities in
+    the configuration decides it: a run at 1500 veh/hr was labelled with the
+    shipped 900, and the loader goes to considerable lengths elsewhere to
+    guarantee that the setting honoured is the one the author wrote. Falls back
+    to the shipped figures for a caller that does not know.
+    """
+    stated = DENSITY_DEMAND if demand is None else demand
     return [
-        f"{s}\n{DENSITY_DEMAND[s]} veh/hr" if s in DENSITY_DEMAND else s
+        f"{s}\n{stated[s]:g} veh/hr" if s in stated else s
         for s in scenarios
     ]
 
@@ -217,6 +250,8 @@ def _paired_bar_figure(
     value_fmt: str,
     path: Path,
     percent: bool = False,
+    aim_policy: Optional[str] = None,
+    demand: Optional[Dict[str, float]] = None,
 ) -> Optional[str]:
     """AIM against the baseline across the density levels, with error bars."""
     series = _collect(exporter, metric)
@@ -225,8 +260,8 @@ def _paired_bar_figure(
     if not scenarios:
         return None
 
-    aim = series.get("FIFO")
-    baseline = series.get("Webster")
+    aim = _aim_series(series, aim_policy)
+    baseline = series.get(BASELINE_POLICY)
     if aim is None or baseline is None:
         return None
 
@@ -255,7 +290,7 @@ def _paired_bar_figure(
     _label_bars(ax, base_bars, base_spreads, value_fmt)
 
     ax.set_xticks(list(positions))
-    ax.set_xticklabels(_x_labels(scenarios))
+    ax.set_xticklabels(_x_labels(scenarios, demand))
     _style_axes(ax, ylabel)
     _set_headroom(ax, aim_means + base_means, aim_spreads + base_spreads)
     _add_legend(ax)
@@ -263,7 +298,10 @@ def _paired_bar_figure(
     return _save(fig, path)
 
 
-def _denial_rate_figure(exporter, path: Path) -> Optional[str]:
+def _denial_rate_figure(
+    exporter, path: Path, aim_policy: Optional[str] = None,
+    demand: Optional[Dict[str, float]] = None,
+) -> Optional[str]:
     """
     AIM's denial rate alone — the baseline's is not comparable.
 
@@ -272,7 +310,7 @@ def _denial_rate_figure(exporter, path: Path) -> Optional[str]:
     the junction. Plotting the two together would invite a comparison that means
     nothing.
     """
-    series = _collect(exporter, "denial").get("FIFO")
+    series = _aim_series(_collect(exporter, "denial"), aim_policy)
     if series is None:
         return None
     scenarios = [s for s in DENSITY_ORDER if series.has(s)]
@@ -297,19 +335,29 @@ def _denial_rate_figure(exporter, path: Path) -> Optional[str]:
     _label_bars(ax, bars, spreads, "{:.1f}%")
 
     ax.set_xticks(range(len(scenarios)))
-    ax.set_xticklabels(_x_labels(scenarios))
+    ax.set_xticklabels(_x_labels(scenarios, demand))
     _style_axes(ax, "Requests denied (%)")
     _set_headroom(ax, means, spreads)
 
     return _save(fig, path)
 
 
-def write_all_plots(exporter, output_dir: str) -> List[str]:
+def write_all_plots(
+    exporter, output_dir: str, aim_policy: Optional[str] = None,
+    demand: Optional[Dict[str, float]] = None,
+) -> List[str]:
     """
     Render every KPI figure and return the paths written.
 
     Figures with no data are skipped rather than emitted empty, so a partial run
     produces fewer files rather than misleading ones.
+
+    Args:
+        aim_policy: Name the controller under test is filed under, as it appears
+                    in the results. None picks the one series that is not the
+                    baseline. Passed rather than assumed because it used to be
+                    the literal "FIFO", so a priority run wrote no figures and
+                    said nothing about why.
     """
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -322,6 +370,8 @@ def write_all_plots(exporter, output_dir: str) -> List[str]:
             f"Mean time from first reservation request to entry. {spread_note}",
             "Mean wait (s)", "{:.2f}",
             out / "wait_time_comparison.png",
+            aim_policy=aim_policy,
+            demand=demand,
         ),
         _paired_bar_figure(
             exporter, "throughput",
@@ -329,6 +379,8 @@ def write_all_plots(exporter, output_dir: str) -> List[str]:
             f"Vehicles clearing a managed intersection per minute. {spread_note}",
             "Throughput (veh/min)", "{:.1f}",
             out / "throughput_comparison.png",
+            aim_policy=aim_policy,
+            demand=demand,
         ),
         _paired_bar_figure(
             exporter, "p95",
@@ -336,7 +388,12 @@ def write_all_plots(exporter, output_dir: str) -> List[str]:
             f"95th percentile wait time — the tail a driver actually notices. {spread_note}",
             "P95 wait (s)", "{:.1f}",
             out / "p95_wait_comparison.png",
+            aim_policy=aim_policy,
+            demand=demand,
         ),
-        _denial_rate_figure(exporter, out / "denial_rate_by_density.png"),
+        _denial_rate_figure(
+            exporter, out / "denial_rate_by_density.png",
+            aim_policy=aim_policy, demand=demand,
+        ),
     ]
     return [path for path in candidates if path is not None]

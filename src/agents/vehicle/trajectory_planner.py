@@ -1,7 +1,11 @@
 from __future__ import annotations
 import math
-from typing import List, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 from src.state.tile_grid import TileGrid
+from src.state.vehicle_dimensions import (
+    DEFAULT_VEHICLE_LENGTH_M,
+    DEFAULT_VEHICLE_WIDTH_M,
+)
 from src.state.tile_time_pair import TileTimePair
 from src.state.vehicle_state import VehicleState
 
@@ -9,9 +13,6 @@ from src.state.vehicle_state import VehicleState
 # Keeps two vehicles on adjacent, non-conflicting paths from being granted
 # tiles that touch, which would be a near-miss in the real world.
 _SAFETY_MARGIN_M = 0.3
-
-_DEFAULT_VEHICLE_LENGTH_M = 4.5
-_DEFAULT_VEHICLE_WIDTH_M = 2.0
 
 # Matches the accel of the aim_vehicle vType in sumo/routes.rou.xml. Arrival
 # predictions have to assume the same acceleration the simulator will apply,
@@ -46,6 +47,21 @@ _MAX_TILE_OCCUPANCY_S = 5.0
 # its actual speed would be a division by zero, and a stopped vehicle still has
 # to be given a crossing it can be released into.
 _DEFAULT_PLANNING_SPEED_MS = 8.0
+
+# Slack added before flooring a time into a tick index, as a fraction of the
+# index itself. A tick duration of 0.05 has no exact binary representation, so an
+# accumulated clock reads 0.3 at the simulator's tick 6 and 0.3 / 0.05 is
+# 5.999999999999999.
+#
+# Relative, not absolute, because the clock's drift accumulates: the simulator
+# adds one tick duration per step and never resets between scenarios, so by 657 s
+# the error has grown past a fixed 1e-9 and every index goes back to being one
+# low. A run of `--all` reaches 2400 s and `--all --repeats 3` reaches 7200, so
+# an absolute slack stops working for most of a real study.
+#
+# At the far end of a long run this is still a slack of about a millionth of a
+# tick, so it only ever rescues a value that should have been on the boundary.
+_TICK_ROUNDING_EPSILON = 1e-9
 
 
 class TrajectoryPlanner:
@@ -106,8 +122,8 @@ class TrajectoryPlanner:
         centre_y: float,
         arrival_time: float,
         speed: float,
-        vehicle_length: float = _DEFAULT_VEHICLE_LENGTH_M,
-        vehicle_width: float = _DEFAULT_VEHICLE_WIDTH_M,
+        vehicle_length: float = DEFAULT_VEHICLE_LENGTH_M,
+        vehicle_width: float = DEFAULT_VEHICLE_WIDTH_M,
     ) -> List[TileTimePair]:
         """
         Build a trajectory from the world-coordinate polyline the vehicle will
@@ -138,16 +154,19 @@ class TrajectoryPlanner:
         # crossing plan.
         body_duration = min(vehicle_length / speed, _MAX_TILE_OCCUPANCY_S)
         step_m = self._grid.tile_size_m * _SAMPLE_FRACTION_OF_TILE
-        tolerance_ticks = int(self._arrival_tolerance_s / self._tick_duration)
+        # Rounded, not truncated: the tolerance is a duration being counted
+        # in ticks, and the same float error that misnames a timestep drops
+        # a whole tick from each end of every window when the division
+        # lands just under an integer.
+        tolerance_ticks = round(self._arrival_tolerance_s / self._tick_duration)
 
         occupied: set[TileTimePair] = set()
 
         for x, y, normal, distance in self._sample_path(path, step_m):
             entry_time = arrival_time + distance / speed
-            first_tick = int(entry_time / self._tick_duration) - tolerance_ticks
+            first_tick = self.timestep_at(entry_time) - tolerance_ticks
             last_tick = (
-                int((entry_time + body_duration) / self._tick_duration)
-                + tolerance_ticks
+                self.timestep_at(entry_time + body_duration) + tolerance_ticks
             )
 
             nx, ny = normal
@@ -212,6 +231,7 @@ class TrajectoryPlanner:
         arrival_timestep: int,
         intersection_entry_tile: int,
         intersection_exit_tile: int,
+        speed: Optional[float] = None,
     ) -> List[TileTimePair]:
         """
         Approximate the trajectory as a straight tile-to-tile crossing.
@@ -229,9 +249,21 @@ class TrajectoryPlanner:
             arrival_timestep:        Tick at which the vehicle reaches the intersection
             intersection_entry_tile: First tile_id inside the intersection
             intersection_exit_tile:  Last tile_id the vehicle will occupy
+            speed:                   Speed the crossing is planned at. Defaults
+                                     to the vehicle's current speed, which is
+                                     what this used to read unconditionally — so
+                                     the floor its caller computes, precisely to
+                                     avoid planning at a queued vehicle's crawl,
+                                     never reached the tiles. The request
+                                     declares this speed, so the tiles have to
+                                     be timed at it or the two describe
+                                     different crossings.
         """
         tiles = self._estimate_tiles(intersection_entry_tile, intersection_exit_tile)
-        speed = state.speed if state.speed > 0 else _DEFAULT_PLANNING_SPEED_MS
+        if speed is None:
+            speed = state.speed
+        if speed <= 0:
+            speed = _DEFAULT_PLANNING_SPEED_MS
 
         # Ticks a tile is held: how long the vehicle is inside it, plus the
         # length of its body clearing it — the same quantity plan_from_path
@@ -242,8 +274,12 @@ class TrajectoryPlanner:
         # the same one a tick apart and cross together, and conflict detection
         # never fired: a mock run produced no denial at any demand, measured up
         # to fifty times the saturated rate.
-        crossing = self._grid.tile_size_m / speed
-        body = min(_DEFAULT_VEHICLE_LENGTH_M / speed, _MAX_TILE_OCCUPANCY_S)
+        # Both terms are capped. Clamping only the body-clearance term left the
+        # tile-crossing one free to diverge as speed approaches zero, which is
+        # the unbounded reservation the cap exists to prevent: at 0.05 m/s a
+        # single crossing spanned 8900 ticks — 445 s, longer than the scenario.
+        crossing = min(self._grid.tile_size_m / speed, _MAX_TILE_OCCUPANCY_S)
+        body = min(DEFAULT_VEHICLE_LENGTH_M / speed, _MAX_TILE_OCCUPANCY_S)
         dwell = max(1, int(round((crossing + body) / self._tick_duration)))
         ticks_between_tiles = max(1, int(round(crossing / self._tick_duration)))
 
@@ -277,6 +313,25 @@ class TrajectoryPlanner:
             if tile_id not in tiles:
                 tiles.append(tile_id)
         return tiles
+
+    def timestep_at(self, seconds: float) -> int:
+        """
+        Tick index the simulation clock is on at this moment.
+
+        `int(seconds / tick_duration)` is not that index. The division carries
+        float error, and truncating it lands a tick low for roughly 40% of an
+        accumulated clock — at the simulator's tick 6, whose clock reads 0.3,
+        `int(0.3 / 0.05)` is 5. The clock's own error grows as it accumulates,
+        so the slack that corrects for it has to grow with the index too.
+
+        Reservation windows, arrival ticks and expiry were each derived that way
+        from different float paths, so two of them could disagree by a tick: a
+        slot could be freed while its vehicle was still inside it, and two
+        vehicles whose real occupancies touch could be planned onto windows that
+        did not.
+        """
+        index = seconds / self._tick_duration
+        return math.floor(index + _TICK_ROUNDING_EPSILON * max(1.0, abs(index)))
 
     def time_to_cover(
         self,
@@ -312,13 +367,3 @@ class TrajectoryPlanner:
             return (math.sqrt(discriminant) - current_speed) / acceleration
 
         return ramp_time + (distance_m - ramp_distance) / cruise_speed
-
-    def arrival_timestep(self, current_time: float, distance_to_intersection: float, speed: float) -> int:
-        """
-        Estimate the tick at which the vehicle will arrive at the intersection.
-        Returns 0 if speed is zero (vehicle is stationary).
-        """
-        if speed <= 0:
-            return 0
-        time_to_arrival = distance_to_intersection / speed
-        return int((current_time + time_to_arrival) / self._tick_duration)

@@ -113,19 +113,6 @@ class TestIntersectionRouter:
         router = IntersectionRouter(NetworkTopology())
         assert router.nearest_intersection(0.0, 0.0) is None
 
-    def test_travel_time_estimate(self, linear_topology):
-        router = IntersectionRouter(linear_topology)
-        assert router.travel_time_estimate("INT_01", "INT_02", speed_ms=10.0) == pytest.approx(5.0)
-
-    def test_travel_time_no_segment_returns_inf(self, linear_topology):
-        router = IntersectionRouter(linear_topology)
-        assert router.travel_time_estimate("INT_03", "INT_01", speed_ms=10.0) == float("inf")
-
-    def test_travel_time_zero_speed_returns_inf(self, linear_topology):
-        router = IntersectionRouter(linear_topology)
-        assert router.travel_time_estimate("INT_01", "INT_02", speed_ms=0.0) == float("inf")
-
-
 # ─────────────────────────────────────────────
 # IntersectionNetwork — registry
 # ─────────────────────────────────────────────

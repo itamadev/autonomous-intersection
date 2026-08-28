@@ -145,6 +145,30 @@ class ISimInterface(ABC):
     # Simulation stepping
     # ------------------------------------------------------------------
 
+    def arrived_vehicle_ids(self) -> List[str]:
+        """
+        Vehicles the simulator removed on its own since the last step.
+
+        Empty by default, which is correct for a simulator that never removes a
+        vehicle behind the caller's back. Declared here rather than duck-typed
+        off the concrete adapter: SumoDriver used to reach for this name with
+        getattr, so any implementation that did not happen to define it returned
+        nothing and every arrived vehicle stayed in the agent registry holding
+        tiles for the rest of the run, with no diagnostic.
+        """
+        return []
+
+    def abandoned_vehicle_ids(self) -> List[str]:
+        """
+        Vehicles this simulator added but is never going to place.
+
+        Empty by default. A simulator that defers insertion while a lane is
+        occupied has to say when it has given up, or the vehicle is held in
+        every registry for the rest of the run: it never reaches the state
+        cache, never completes a route, and never appears among the arrived.
+        """
+        return []
+
     @abstractmethod
     def tick(self) -> None:
         """Advance the simulation by one step (synchronous mode)."""

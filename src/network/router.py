@@ -82,14 +82,3 @@ class IntersectionRouter:
                 best_dist = d
                 best_id = node.intersection_id
         return best_id
-
-    def travel_time_estimate(self, from_id: str, to_id: str, speed_ms: float) -> float:
-        """
-        Estimate travel time in seconds along the direct road segment between two nodes.
-        Used by VehicleAgent to compute arrival_time in ReservationRequest.
-        Returns infinity if no direct segment exists or speed is zero.
-        """
-        segment = self._topology.segment_between(from_id, to_id)
-        if segment is None or speed_ms <= 0:
-            return float("inf")
-        return segment.length_m / speed_ms

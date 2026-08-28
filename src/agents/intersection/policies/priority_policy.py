@@ -7,7 +7,10 @@ from src.agents.intersection.conflict_detector import ConflictDetector
 from src.agents.intersection.i_scheduling_policy import ISchedulingPolicy
 from src.protocol.deny_reason import DenyReason
 from src.protocol.reservation_deny import ReservationDeny
-from src.protocol.reservation_grant import ReservationGrant
+from src.protocol.reservation_grant import (
+    ReservationGrant,
+    flat_speed_profile,
+)
 from src.protocol.reservation_request import ReservationRequest
 from src.protocol.vehicle_priority import VehiclePriority
 from src.state.reservation_table import ReservationTable
@@ -55,7 +58,7 @@ class PriorityPolicy(ISchedulingPolicy):
         """
         Args:
             retry_buffer_seconds: How far past a vehicle's requested arrival to
-                                  place its retry window when it is refused.
+                                  wait before asking again after a refusal.
         """
         if retry_buffer_seconds <= 0:
             raise ValueError(
@@ -77,20 +80,27 @@ class PriorityPolicy(ISchedulingPolicy):
         table: ReservationTable,
         current_time: float,
     ) -> Union[ReservationGrant, ReservationDeny]:
-        blockers = self._detector.conflicting_owners(request.trajectory, table)
-        blockers.discard(request.vehicle_id)
+        # The requester is excluded by the detector: its own held tiles are
+        # not an obstacle to re-planning the same crossing.
+        blockers = self._detector.conflicting_owners(
+            request.trajectory, table, ignore_vehicle_id=request.vehicle_id
+        )
 
         if not blockers:
             return self._grant(request)
 
         if not self._may_preempt_all(request.priority, blockers):
-            return self._deny(request)
+            return self._deny(request, current_time)
 
         return self._grant(request, preempted=sorted(blockers))
 
     def mark_committed(self, vehicle_id: str) -> None:
         """Note that a vehicle is crossing and can no longer give way."""
         self._committed.add(vehicle_id)
+
+    def is_committed(self, vehicle_id: str) -> bool:
+        """Whether this vehicle is crossing and can no longer give way."""
+        return vehicle_id in self._committed
 
     def reset(self) -> None:
         """Forget every remembered priority before a new scenario."""
@@ -151,15 +161,24 @@ class PriorityPolicy(ISchedulingPolicy):
             vehicle_id=request.vehicle_id,
             request_id=request.request_id,
             confirmed_arrival_time=request.arrival_time,
-            speed_profile=[request.speed] * max(1, len(request.trajectory)),
+            speed_profile=flat_speed_profile(
+                request.speed, request.trajectory, request.arrival_timestep
+            ),
             reserved_tiles=request.trajectory,
             preempted_vehicle_ids=list(preempted or ()),
         )
 
-    def _deny(self, request: ReservationRequest) -> ReservationDeny:
+    def _deny(
+        self, request: ReservationRequest, current_time: float
+    ) -> ReservationDeny:
         return ReservationDeny(
             vehicle_id=request.vehicle_id,
             request_id=request.request_id,
             reason=DenyReason.CONFLICT,
-            earliest_retry_time=request.arrival_time + self._retry_buffer_seconds,
+            # Measured from now, not from the predicted arrival. Anchoring it
+            # to the arrival made the deadband travel_time + buffer, so a
+            # vehicle refused 50 m out sat DENIED for nearly nine seconds on a
+            # configured buffer of one — and one refused at the line retried
+            # after one. The buffer is how long to wait before asking again.
+            earliest_retry_time=current_time + self._retry_buffer_seconds,
         )

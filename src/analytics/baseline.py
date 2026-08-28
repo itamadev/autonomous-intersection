@@ -1,9 +1,15 @@
 from __future__ import annotations
-from typing import Union
+from typing import TYPE_CHECKING, Optional, Union
 from src.protocol.deny_reason import DenyReason
 from src.protocol.reservation_deny import ReservationDeny
-from src.protocol.reservation_grant import ReservationGrant
+from src.protocol.reservation_grant import (
+    ReservationGrant,
+    flat_speed_profile,
+)
 from src.protocol.reservation_request import ReservationRequest
+
+if TYPE_CHECKING:  # pragma: no cover - import only for the annotation
+    from src.network.intersection_network import IntersectionNetwork
 
 
 class WebsterBaseline:
@@ -34,14 +40,33 @@ class WebsterBaseline:
     _LOST_TIME_PER_PHASE = 2.0     # seconds (amber + all-red)
     _SATURATION_FLOW_VPH = 1800.0  # vehicles/hour per lane (HCM standard)
 
-    def __init__(self, spawn_rate: float) -> None:
+    def __init__(
+        self,
+        spawn_rate: float,
+        network: Optional["IntersectionNetwork"] = None,
+    ) -> None:
         """
         Args:
-            spawn_rate: Vehicles per second for this density level.
+            spawn_rate: Vehicles per second reaching *one junction*.
                         Used to compute Y (critical flow ratio).
+            network:    Reservation network to hold the space a green grants.
+
+        A signal decides *when* a vehicle may go; something else has to stop two
+        of them occupying the same space at once. In SUMO that is the
+        simulator's own right-of-way, re-enabled for baseline runs. SimMock has
+        no such model — set_simulator_right_of_way only stores a flag — so
+        without a network a mock green phase discharged an unbounded number of
+        vehicles through one junction simultaneously, while the AIM arm of the
+        same comparison was serialised by the reservation table. The two arms
+        were not measuring the same junction.
+
+        Pass the network wherever the simulator does not arbitrate. The table
+        then provides only physical exclusion: the signal has already decided,
+        and a vehicle refused here is refused for want of space, not of green.
         """
         if spawn_rate < 0:
             raise ValueError(f"spawn_rate cannot be negative, got {spawn_rate}.")
+        self._network = network
 
         vehicles_per_hour = spawn_rate * 3600.0
         L = self._LOST_TIME_PER_PHASE * self._NUM_PHASES
@@ -86,26 +111,37 @@ class WebsterBaseline:
         discharging — mean delay doubled every time the run was doubled, at a
         demand Webster's own formula puts comfortably under capacity.
 
-        Green on arrival → ReservationGrant at requested speed.
+        Green on arrival → ReservationGrant at requested speed, valid until
+        that green ends.
         Red on arrival   → ReservationDeny, timed so the retry arrives in green.
         """
         vehicle_phase = self.phase_for_bearing(request.approach_bearing)
         arrival = max(request.arrival_time, current_time)
 
         if self._phase_at(arrival) == vehicle_phase:
-            speed_profile = [request.speed] * max(1, len(request.trajectory))
+            if self._network is not None:
+                return self._reserve_through_network(request, arrival, current_time)
+            speed_profile = flat_speed_profile(
+                request.speed, request.trajectory, request.arrival_timestep
+            )
             return ReservationGrant(
                 vehicle_id=request.vehicle_id,
                 request_id=request.request_id,
-                # The permission lasts until the green ends, not until the
-                # predicted arrival. A signal does not withdraw right of way
-                # from a driver held up in the queue ahead — the queue
-                # discharges together, and anyone still short of the line when
-                # the light changes waits for the next cycle. Timing it to the
-                # predicted arrival made every delayed vehicle cancel and
-                # re-request, and those cancellations were what kept the queue
-                # from ever clearing.
-                confirmed_arrival_time=self._green_ends_after(arrival, vehicle_phase),
+                # The vehicle may go as soon as it reaches the line. That is
+                # what every consumer takes this field to mean: the drivers
+                # hold a granted vehicle back until it arrives, and the speed
+                # profile is indexed from it. Setting it to the end of green
+                # instead — which is how long the permission *lasts* — made the
+                # mock driver park each granted vehicle outside the junction
+                # until its own green had expired.
+                confirmed_arrival_time=arrival,
+                # How long the permission lasts. A signal does not withdraw
+                # right of way from a driver held up in the queue ahead: the
+                # queue discharges together, and anyone still short of the line
+                # when the light changes waits for the next cycle. Without this
+                # every delayed vehicle cancelled and re-requested, and those
+                # cancellations were what kept the queue from ever clearing.
+                valid_until=self._green_ends_after(arrival, vehicle_phase),
                 speed_profile=speed_profile,
                 reserved_tiles=request.trajectory,
                 intersection_id="SIGNAL",
@@ -124,6 +160,32 @@ class WebsterBaseline:
             earliest_retry_time=retry_time,
             intersection_id="SIGNAL",
         )
+
+    def _reserve_through_network(
+        self,
+        request: ReservationRequest,
+        arrival: float,
+        current_time: float,
+    ) -> Union[ReservationGrant, ReservationDeny]:
+        """
+        Take the space this green permits, or refuse for want of it.
+
+        The signal has already said yes; this only asks whether the space is
+        free. A grant is re-stamped with the signal's own arrival and green
+        deadline so the vehicle is driven by the light rather than by the
+        reservation policy that happened to hold the table.
+        """
+        result = self._network.handle_request(request, current_time)
+        if isinstance(result, ReservationDeny):
+            result.intersection_id = "SIGNAL"
+            return result
+
+        result.confirmed_arrival_time = arrival
+        result.valid_until = self._green_ends_after(
+            arrival, self.phase_for_bearing(request.approach_bearing)
+        )
+        result.intersection_id = "SIGNAL"
+        return result
 
     def _phase_at(self, sim_time: float) -> int:
         """Which phase is green at this moment."""

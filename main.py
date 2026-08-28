@@ -85,17 +85,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def baseline_for(runner, density: TrafficDensity):
+def baseline_for(runner, density: TrafficDensity, use_sumo: bool = True):
     """
-    Webster controller calibrated to the demand this runner actually uses.
+    Webster controller calibrated to the demand one junction actually sees.
 
     Taken from the runner rather than from the module default, so a density
     configured in the YAML times the signal for the traffic it will really see.
+
+    The *junction* rate, not the network's. Webster's formula describes a single
+    junction, and passing it the spawn rate sized the cycle for every vehicle in
+    the simulation: on the shipped ring each vehicle crosses two of four
+    junctions, so a junction sees half the spawn rate and the cycle came out
+    twice as long as it should be. Baseline delay scales with cycle length, so
+    the whole AIM-vs-signal comparison was measured against a signal timed for
+    twice its traffic.
     """
-    return WebsterBaseline(runner.spawn_rate_for(density)).handle_request
+    return WebsterBaseline(
+        runner.junction_arrival_rate_for(density),
+        network=None if use_sumo else runner.network,
+    ).handle_request
 
 
-def run_density_grid(runner, exporter, args, aim_policy: str) -> None:
+def run_density_grid(runner, exporter, args, aim_policy: str,
+                     use_sumo: bool) -> None:
     """The headline experiment: every density level, both controllers."""
     if args.repeats > 1:
         print(f"\n[main] Running AIM and baseline — 4 densities x {args.repeats} repeats …")
@@ -104,7 +116,7 @@ def run_density_grid(runner, exporter, args, aim_policy: str) -> None:
                 runner.run_repeated(density, aim_policy, repeats=args.repeats),
                 runner.run_repeated(
                     density, BASELINE_POLICY, repeats=args.repeats,
-                    request_handler=baseline_for(runner, density),
+                    request_handler=baseline_for(runner, density, use_sumo),
                     simulator_right_of_way=True,
                 ),
             ])
@@ -119,7 +131,7 @@ def run_density_grid(runner, exporter, args, aim_policy: str) -> None:
     exporter.add_results([
         runner.run_scenario(
             density, BASELINE_POLICY,
-            request_handler=baseline_for(runner, density),
+            request_handler=baseline_for(runner, density, use_sumo),
             # A signalised junction keeps its ordinary right-of-way rules;
             # only AIM replaces them.
             simulator_right_of_way=True,
@@ -128,7 +140,8 @@ def run_density_grid(runner, exporter, args, aim_policy: str) -> None:
     ])
 
 
-def run_calibrated(runner, exporter, args, config, aim_policy: str) -> None:
+def run_calibrated(runner, exporter, args, config, aim_policy: str,
+                   use_sumo: bool = True) -> None:
     """
     Replay a real hour's demand through both controllers.
 
@@ -137,7 +150,26 @@ def run_calibrated(runner, exporter, args, config, aim_policy: str) -> None:
     junction would have done on a real evening.
     """
     volumes = TrafficVolumeConfig.from_csv(config.traffic_volume_csv)
+    # Checked before peak_hour() is asked for anything. It raises a bare
+    # ValueError on an empty dataset — a header-only file, or one whose every
+    # row was rejected — which main() does not catch, so --peak-hour produced a
+    # traceback past the very guard below that exists to prevent one.
+    if not volumes.hours():
+        raise ConfigError([
+            f"no traffic data was loaded from {config.traffic_volume_csv}, so "
+            f"there is no demand to replay"
+        ])
     hour = volumes.peak_hour().hour if args.peak_hour else args.hour
+    # An hour the dataset has no row for is a configuration problem, and gets the
+    # same one-line report as any other. spawn_rate_at raises KeyError by design,
+    # which the ConfigError handler around this call cannot catch, so a `--hour`
+    # outside the data produced a traceback instead.
+    if hour not in volumes.hours():
+        raise ConfigError([
+            f"the traffic dataset has no row for hour {hour:02d}. "
+            f"{config.traffic_volume_csv} covers: "
+            f"{', '.join(f'{h:02d}' for h in volumes.hours())}"
+        ])
     if args.repeats > 1:
         print(f"[main] Note: --repeats {args.repeats} does not apply to a "
               f"calibrated replay; running one pass per controller.")
@@ -149,7 +181,11 @@ def run_calibrated(runner, exporter, args, config, aim_policy: str) -> None:
         runner.run_calibrated_scenario(hour, aim_policy, volumes),
         runner.run_calibrated_scenario(
             hour, BASELINE_POLICY, volumes,
-            request_handler=WebsterBaseline(volumes.spawn_rate_at(hour)).handle_request,
+            request_handler=WebsterBaseline(
+                # As baseline_for(): the signal is timed for one junction's share.
+                runner.junction_arrival_rate(volumes.spawn_rate_at(hour)),
+                network=None if use_sumo else runner.network,
+            ).handle_request,
             simulator_right_of_way=True,
         ),
     ]
@@ -163,15 +199,27 @@ def run_calibrated(runner, exporter, args, config, aim_policy: str) -> None:
     runner.export_csv(f"{args.output_dir}/{filename}")
 
 
-def write_plots(exporter, output_dir: str) -> None:
-    """Render KPI figures, reporting clearly if matplotlib is absent."""
+def write_plots(exporter, output_dir: str, aim_policy: str, runner) -> None:
+    """
+    Render KPI figures, reporting clearly if matplotlib is absent.
+
+    aim_policy is the label this run's results were filed under. The figures
+    used to look the series up under the literal name "FIFO", so a priority run
+    asked for plots and got an empty directory with no diagnostic.
+    """
     try:
         from src.analytics.kpi_plots import write_all_plots
     except ImportError:
         print("[main] Plots skipped — matplotlib is not installed "
               "(pip install -r requirements.txt).")
         return
-    written = write_all_plots(exporter, output_dir)
+    written = write_all_plots(
+        exporter, output_dir, aim_policy=aim_policy,
+        demand=runner.demand_by_scenario(),
+    )
+    if not written:
+        print("[main] No figures written — the results carry no comparable "
+              "series to plot.")
     for path in written:
         print(f"[main] Wrote {path}")
 
@@ -202,13 +250,31 @@ def validate_arguments(args) -> None:
         problems.append(
             f"--emergency-share must be between 0 and 1, got {args.emergency_share}"
         )
-    if args.emergency_share and args.policy == "fifo":
-        problems.append(
-            "--emergency-share has no effect with --policy fifo, which treats "
-            "every vehicle alike. Use --policy priority"
-        )
     if problems:
         raise ConfigError(problems)
+
+
+def validate_configuration(config: SimulationConfig) -> None:
+    """
+    Reject a configuration that would produce a silently meaningless run.
+
+    Checked against the *effective* configuration rather than the flags. The
+    guard on emergency traffic used to fire only when `--policy fifo` was passed
+    explicitly, so with the shipped file — which selects fifo — `--all
+    --emergency-share 0.3` passed validation: a third of the vehicles were
+    spawned as emergency traffic, FIFOPolicy ignored priority entirely, and the
+    results were filed under "FIFO" as though emergency traffic had been
+    exercised. A file that sets emergency_share alongside fifo was never checked
+    at all.
+    """
+    if config.emergency_share > 0 and config.scheduling_policy == "fifo":
+        raise ConfigError([
+            f"emergency traffic is configured (vehicle.emergency_share = "
+            f"{config.emergency_share}) but the scheduling policy is 'fifo', "
+            f"which treats every vehicle alike, so the run would measure "
+            f"nothing about it. Use --policy priority, or set "
+            f"scheduling.policy: priority"
+        ])
 
 
 def print_gui_welcome(config: SimulationConfig) -> None:
@@ -270,6 +336,7 @@ def main() -> None:
     try:
         validate_arguments(args)
         config = load_configuration(args)
+        validate_configuration(config)
     except ConfigError as exc:
         print(f"[main] {exc}", file=sys.stderr)
         raise SystemExit(2) from None
@@ -292,6 +359,14 @@ def main() -> None:
     except ConfigError as exc:
         print(f"[main] {exc}", file=sys.stderr)
         raise SystemExit(2) from None
+    except RuntimeError as exc:
+        # How the SUMO path reports the two most common first-run failures:
+        # the Python packages missing, and the binary not on PATH. Neither is a
+        # ConfigError, so both used to escape as a traceback through
+        # make_scenario_runner — while scripts/visualize.py already survives
+        # exactly this and falls back. The two entry points now agree.
+        print(f"[main] Could not start the simulator: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
 
     print(f"[main] Network: {runner.network}")
     print(f"[main] Tick rate: {runner.tick_rate} ticks/s, "
@@ -302,7 +377,7 @@ def main() -> None:
 
     try:
         if args.peak_hour or args.hour is not None:
-            run_calibrated(runner, exporter, args, config, aim_policy)
+            run_calibrated(runner, exporter, args, config, aim_policy, use_sumo)
 
         elif args.density:
             density = TrafficDensity[args.density.upper()]
@@ -319,7 +394,7 @@ def main() -> None:
             runner.export_csv(f"{args.output_dir}/aim_results.csv", policy_name=aim_policy)
 
         elif args.all:
-            run_density_grid(runner, exporter, args, aim_policy)
+            run_density_grid(runner, exporter, args, aim_policy, use_sumo)
             runner.export_csv(f"{args.output_dir}/aim_results.csv",
                               policy_name=aim_policy)
             runner.export_csv(f"{args.output_dir}/baseline_results.csv",
@@ -344,7 +419,7 @@ def main() -> None:
         exporter.print_comparison()
 
     if args.plots:
-        write_plots(exporter, args.output_dir)
+        write_plots(exporter, args.output_dir, aim_policy, runner)
 
     print("\n[main] Done.")
 

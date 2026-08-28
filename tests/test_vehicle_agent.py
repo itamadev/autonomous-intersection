@@ -86,8 +86,10 @@ class TestStopLineEnforcement:
     def test_ungranted_vehicle_far_away_may_keep_moving(self, agent, sim):
         sim.set_next_junction(VEHICLE, "INT_01", distance_m=100.0)
         agent.tick(make_state(), sim_time=0.0)
-        # sqrt(2 * 2.0 * 97) is far above any road speed — not a constraint.
-        assert sim.last_speed_command(VEHICLE) > 13.9
+        # The braking law is not a constraint at this range — sqrt(2 * 2.0 * 97)
+        # is 19.7 m/s — so the vehicle is allowed its full cruise speed. Not the
+        # raw allowance: commanding that would tell it to exceed the road limit.
+        assert sim.last_speed_command(VEHICLE) == pytest.approx(8.0)
 
     def test_ungranted_vehicle_near_the_line_is_slowed(self, agent, sim):
         sim.set_next_junction(VEHICLE, "INT_01", distance_m=10.0)

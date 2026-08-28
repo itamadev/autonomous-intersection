@@ -85,7 +85,7 @@ class TestCollectorRecording:
         collector.notify_cancel(ReservationCancel("v1", "r1", reason="late"))
         assert len(collector.cancellations) == 1
 
-    def test_collisions_are_a_peak_not_a_running_total(self, collector):
+    def test_a_persisting_crash_is_not_a_running_total(self, collector):
         """
         The simulator reports how many vehicles are colliding *now*, not how
         many collisions have happened. Summing it counted one crash once per
@@ -95,13 +95,14 @@ class TestCollectorRecording:
         collector.notify_collisions(2)
         collector.notify_collisions(2)
         collector.notify_collisions(2)
-        assert collector.collisions == 2
+        assert collector.collisions == 1
 
-    def test_the_worst_moment_is_kept(self, collector):
+    def test_a_crash_that_grows_is_still_one_crash(self, collector):
+        """The gauge counts vehicles; the metric counts collisions."""
         collector.notify_collisions(1)
         collector.notify_collisions(3)
         collector.notify_collisions(0)
-        assert collector.collisions == 3
+        assert collector.collisions == 1
 
     def test_a_clean_run_reports_none(self, collector):
         for _ in range(100):
@@ -188,7 +189,7 @@ class TestAggregation:
 
     def test_collisions_reach_the_metrics(self, collector, aggregator):
         collector.notify_collisions(2)
-        assert aggregator.aggregate(collector, "s", "p").total_collisions == 2
+        assert aggregator.aggregate(collector, "s", "p").total_collisions == 1
 
     def test_summary_string_reports_the_headline_kpis(self, collector, aggregator):
         collector.notify_grant(grant(), 10.0)

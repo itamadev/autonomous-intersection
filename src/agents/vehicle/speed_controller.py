@@ -4,6 +4,7 @@ from src.sim_interface.i_sim_interface import ISimInterface
 
 _DEFAULT_DECEL_RATE = 2.0   # m/s² — comfortable deceleration on denial
 _MIN_SPEED = 0.0            # m/s
+_DEFAULT_CRUISE_SPEED_MS = 8.0   # matches ScenarioRunner's default_speed_ms
 
 # Metres short of the junction at which an ungranted vehicle must come to rest.
 # Stopping exactly on the boundary would leave the vehicle's nose inside it.
@@ -12,45 +13,40 @@ _STOP_LINE_MARGIN_M = 3.0
 
 class SpeedController:
     """
-    Translates high-level speed intentions (set_target, decelerate)
+    Translates high-level speed intentions (a target speed, a stop line)
     into concrete simulator speed commands.
 
     Kept separate from VehicleAgent (Single Responsibility):
     the agent decides what speed to target; the controller executes it.
+
+    Stateless. It used to keep the last speed commanded to each vehicle, as a
+    fallback for a decelerate() that nothing outside the tests ever called — a
+    map written on every command, read by no one, and growing for the whole run.
+    The agent commands a target or a stop-line limit and hands control back to
+    the simulator; neither needs a memory.
     """
 
-    def __init__(self, sim: ISimInterface, decel_rate: float = _DEFAULT_DECEL_RATE) -> None:
+    def __init__(
+        self,
+        sim: ISimInterface,
+        decel_rate: float = _DEFAULT_DECEL_RATE,
+        cruise_speed_ms: float = _DEFAULT_CRUISE_SPEED_MS,
+    ) -> None:
+        """
+        Args:
+            cruise_speed_ms: Fastest speed this controller will ever command.
+                             The stop-line law is an upper bound on what is
+                             *safe*, not a target: far from the line it works
+                             out at 13.71 m/s, so commanding it told a vehicle
+                             on an 8 m/s road to accelerate past the limit.
+        """
         self._sim = sim
         self._decel_rate = decel_rate
-        self._current_speeds: dict[str, float] = {}
+        self._cruise_speed_ms = cruise_speed_ms
 
     def set_target_speed(self, vehicle_id: str, speed: float) -> None:
         """Command the vehicle to travel at exactly speed m/s."""
-        speed = max(speed, _MIN_SPEED)
-        self._current_speeds[vehicle_id] = speed
-        self._sim.set_speed(vehicle_id, speed)
-
-    def decelerate(
-        self,
-        vehicle_id: str,
-        current_speed: float | None = None,
-        tick_duration: float = 0.05,
-    ) -> None:
-        """
-        Reduce speed by decel_rate × tick_duration each call.
-
-        Callers should pass the vehicle's observed speed. Falling back to the
-        last commanded speed would read 0 for a vehicle that has been cruising
-        under the simulator's own model and never been commanded, braking it to
-        a standstill in a single tick instead of easing it down.
-        """
-        base = (
-            current_speed
-            if current_speed is not None
-            else self._current_speeds.get(vehicle_id, 0.0)
-        )
-        new_speed = max(base - self._decel_rate * tick_duration, _MIN_SPEED)
-        self.set_target_speed(vehicle_id, new_speed)
+        self._sim.set_speed(vehicle_id, max(speed, _MIN_SPEED))
 
     def brake_for_stop_line(self, vehicle_id: str, distance_m: float) -> None:
         """
@@ -69,12 +65,15 @@ class SpeedController:
         speed would keep re-imposing itself as the ceiling — every queue at a red
         light would deadlock permanently. The simulator's acceleration limit
         governs how quickly the vehicle takes up the allowance.
+
+        Bounded by the cruise speed, because this is a ceiling on what can
+        safely be permitted and not a speed to aim for. Unbounded it reads
+        13.71 m/s at 50 m out, and SimMock records a commanded speed as the
+        observed one — so a queued vehicle then planned its next crossing at
+        13.71 on a road limited to 8, timing its tiles for a crossing it is not
+        allowed to make.
         """
         remaining = max(0.0, distance_m - _STOP_LINE_MARGIN_M)
-        self.set_target_speed(vehicle_id, math.sqrt(2.0 * self._decel_rate * remaining))
+        allowance = math.sqrt(2.0 * self._decel_rate * remaining)
+        self.set_target_speed(vehicle_id, min(allowance, self._cruise_speed_ms))
 
-    def stop(self, vehicle_id: str) -> None:
-        self.set_target_speed(vehicle_id, _MIN_SPEED)
-
-    def current_speed(self, vehicle_id: str) -> float:
-        return self._current_speeds.get(vehicle_id, 0.0)
